@@ -549,9 +549,33 @@
     });
   }
 
+  function syncTaskTagOptions(form, preferredTagId) {
+    var select = form ? form.querySelector('[data-task-tag-select]') : null;
+    if (!select) {
+      return;
+    }
+    var kindInput = form.querySelector('input[name="task_kind"]:checked');
+    var kind = kindInput ? kindInput.value : 'work';
+    var preferred = String(preferredTagId || select.value || '');
+    var matched = false;
+    Array.prototype.forEach.call(select.options, function (opt) {
+      if (!opt.value) {
+        opt.hidden = false;
+        return;
+      }
+      var ok = opt.getAttribute('data-kind') === kind;
+      opt.hidden = !ok;
+      opt.disabled = !ok;
+      if (ok && opt.value === preferred) {
+        matched = true;
+      }
+    });
+    select.value = matched ? preferred : '';
+  }
+
   function setTaskKind(kind) {
     var value = kind === 'work' ? 'work' : 'personal';
-    document.querySelectorAll('input[name="task_kind"]').forEach(function (radio) {
+    document.querySelectorAll('#weeklyTaskForm input[name="task_kind"]').forEach(function (radio) {
       radio.checked = radio.value === value;
     });
   }
@@ -700,6 +724,7 @@
     }
     setTaskKind(opts.kind || 'work');
     fillItemLinks('weeklyTaskLinks', opts.links || []);
+    syncTaskTagOptions(form, opts.tag || '');
 
     form.setAttribute('data-repeat-exclude-date', opts.date || '');
     form.setAttribute('data-repeat-exclude-title', normalizeTitleKey(opts.title || ''));
@@ -715,6 +740,68 @@
     }
   }
 
+  function openWeeklyTagModal(opts) {
+    opts = opts || {};
+    var dialog = document.getElementById('weeklyTagModal');
+    var form = document.getElementById('weeklyTagForm');
+    var route = document.getElementById('weeklyTagRoute');
+    if (!dialog || !form || !route) {
+      return;
+    }
+    var isEdit = !!opts.id;
+    route.value = isEdit ? '/weekly/tags/' + opts.id : '/weekly/tags';
+    setFormRoute(form, route.value);
+
+    var heading = document.getElementById('weeklyTagModalTitle');
+    var submit = document.getElementById('weeklyTagSubmit');
+    if (heading) {
+      heading.textContent = isEdit ? 'Editar etiqueta' : 'Nueva etiqueta';
+    }
+    if (submit) {
+      submit.textContent = isEdit ? 'Guardar' : 'Crear etiqueta';
+    }
+
+    var name = document.getElementById('weeklyTagName');
+    if (name) {
+      name.value = opts.name || '';
+    }
+    var kind = opts.kind === 'personal' ? 'personal' : 'work';
+    form.querySelectorAll('input[name="task_kind"]').forEach(function (radio) {
+      radio.checked = radio.value === kind;
+    });
+    var color = opts.color || 'lavender';
+    var colorMatched = false;
+    form.querySelectorAll('input[name="color"]').forEach(function (radio) {
+      var on = radio.value === color;
+      radio.checked = on;
+      if (on) {
+        colorMatched = true;
+      }
+    });
+    if (!colorMatched) {
+      var lavender = form.querySelector('input[name="color"][value="lavender"]');
+      if (lavender) {
+        lavender.checked = true;
+      }
+    }
+    var days = {};
+    String(opts.days || '1,2,3,4,5,6,7').split(',').forEach(function (d) {
+      var n = parseInt(d, 10);
+      if (n >= 1 && n <= 7) {
+        days[n] = true;
+      }
+    });
+    form.querySelectorAll('input[name="tag_days[]"]').forEach(function (cb) {
+      cb.checked = !!days[parseInt(cb.value, 10)];
+    });
+    if (typeof dialog.showModal === 'function') {
+      dialog.showModal();
+    }
+    if (name) {
+      name.focus();
+    }
+  }
+
   function initWeeklyTaskModal() {
     document.querySelectorAll('[data-edit-task]').forEach(function (btn) {
       btn.addEventListener('click', function () {
@@ -723,6 +810,7 @@
           title: btn.getAttribute('data-title') || '',
           date: btn.getAttribute('data-date') || '',
           kind: btn.getAttribute('data-kind') || 'personal',
+          tag: btn.getAttribute('data-tag') || '',
           notes: btn.getAttribute('data-notes') || '',
           links: parseLinksAttr(btn.getAttribute('data-links') || '[]'),
           start: btn.getAttribute('data-start') || '',
@@ -735,8 +823,31 @@
         openWeeklyTaskModal({
           date: btn.getAttribute('data-date') || '',
           kind: 'work',
+          tag: '',
           links: [],
         });
+      });
+    });
+    document.querySelectorAll('[data-open-tag-modal]').forEach(function (btn) {
+      btn.addEventListener('click', function () {
+        openWeeklyTagModal();
+      });
+    });
+    document.querySelectorAll('[data-edit-tag]').forEach(function (btn) {
+      btn.addEventListener('click', function () {
+        openWeeklyTagModal({
+          id: btn.getAttribute('data-id') || '',
+          name: btn.getAttribute('data-name') || '',
+          kind: btn.getAttribute('data-kind') || 'work',
+          color: btn.getAttribute('data-color') || 'lavender',
+          days: btn.getAttribute('data-days') || '1,2,3,4,5,6,7',
+        });
+      });
+    });
+    document.querySelectorAll('#weeklyTaskForm input[name="task_kind"]').forEach(function (radio) {
+      radio.addEventListener('change', function () {
+        var form = document.getElementById('weeklyTaskForm');
+        syncTaskTagOptions(form, '');
       });
     });
   }

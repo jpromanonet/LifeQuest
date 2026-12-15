@@ -136,12 +136,19 @@ $weekUrl = static function (string $week, string $day = 'all') use ($weekParam):
                     <span class="muted small weekly-day-pct" data-day-pct><?= (int) $day['done'] ?>/<?= (int) $day['total'] ?></span>
                     <?php $dayHoursShort = format_hours_short((int) ($day['minutes_done'] ?? 0), (int) ($day['minutes_total'] ?? 0)); ?>
                     <span class="muted small weekly-day-hours-short" data-day-hours-short <?= $dayHoursShort === '' ? 'hidden' : '' ?>><?= e($dayHoursShort) ?></span>
-                    <button
-                        type="button"
-                        class="btn btn-primary btn-sm"
-                        data-new-task
-                        data-date="<?= e((string) $day['date']) ?>"
-                    >+ Tarea</button>
+                    <div class="weekly-day-actions">
+                        <button
+                            type="button"
+                            class="btn btn-primary btn-sm"
+                            data-new-task
+                            data-date="<?= e((string) $day['date']) ?>"
+                        >+ Tarea</button>
+                        <button
+                            type="button"
+                            class="btn btn-tag btn-sm"
+                            data-open-tag-modal
+                        >+ Etiqueta</button>
+                    </div>
                 </div>
             </header>
 
@@ -151,6 +158,8 @@ $weekUrl = static function (string $week, string $day = 'all') use ($weekParam):
 
             <?php
             $tasks = $day['tasks'];
+            $taskTags = $taskTags ?? [];
+            $dayDow = (int) ($day['dow'] ?? 0);
             $showDelete = true;
             include dirname(__DIR__) . '/partials/task_day_list.php';
             ?>
@@ -174,6 +183,7 @@ $weekUrl = static function (string $week, string $day = 'all') use ($weekParam):
             <input type="text" name="title" id="weeklyTaskTitle" required maxlength="255">
         </label>
         <?php $selectedKind = 'work'; include dirname(__DIR__) . '/partials/task_kind_field.php'; ?>
+        <?php $selectedTagId = 0; $tagSelectId = 'weeklyTaskTag'; include dirname(__DIR__) . '/partials/task_tag_field.php'; ?>
         <label class="field">
             <span>Día</span>
             <select name="task_date" id="weeklyTaskDate">
@@ -204,6 +214,85 @@ $weekUrl = static function (string $week, string $day = 'all') use ($weekParam):
         </footer>
     </form>
 </dialog>
+
+<dialog class="modal" id="weeklyTagModal">
+    <form method="post" id="weeklyTagForm" action="<?= e(form_action()) ?>" class="stack-form" data-lq-save>
+        <?= csrf_field() ?>
+        <input type="hidden" name="r" id="weeklyTagRoute" value="/weekly/tags">
+        <input type="hidden" name="redirect" value="<?= e('/weekly?' . http_build_query(['week' => $weekParam, 'day' => $dayFilter])) ?>">
+        <header class="modal-head">
+            <h2 id="weeklyTagModalTitle">Nueva etiqueta</h2>
+            <button type="button" class="icon-btn" data-close-modal aria-label="Cerrar">×</button>
+        </header>
+        <label class="field">
+            <span>Nombre</span>
+            <input type="text" name="name" id="weeklyTagName" required maxlength="80" placeholder="Ej. Reuniones, Deep work">
+        </label>
+        <?php $selectedKind = 'work'; include dirname(__DIR__) . '/partials/task_kind_field.php'; ?>
+        <fieldset class="field tag-color-picker">
+            <legend>Color</legend>
+            <div class="tag-color-grid">
+                <?php foreach (ScheduleService::COLORS as $colorKey => $colorLabel): ?>
+                    <label class="tag-color-option" data-color="<?= e($colorKey) ?>" title="<?= e($colorLabel) ?>">
+                        <input type="radio" name="color" value="<?= e($colorKey) ?>"<?= $colorKey === 'lavender' ? ' checked' : '' ?>>
+                        <span class="tag-color-swatch" aria-hidden="true"></span>
+                        <span class="tag-color-name"><?= e($colorLabel) ?></span>
+                    </label>
+                <?php endforeach; ?>
+            </div>
+        </fieldset>
+        <?php $selectedTagDays = [1, 2, 3, 4, 5, 6, 7]; include dirname(__DIR__) . '/partials/task_tag_days_picker.php'; ?>
+        <p class="muted small">La etiqueta aparece como corte visual dentro de Laborales o Personales en los días elegidos.</p>
+        <footer class="modal-foot">
+            <button type="button" class="btn btn-ghost" data-close-modal>Cancelar</button>
+            <button type="submit" class="btn btn-primary" id="weeklyTagSubmit">Crear etiqueta</button>
+        </footer>
+    </form>
+</dialog>
+
+<?php if (!empty($taskTags)): ?>
+<section class="card weekly-tags-manage">
+    <h2 class="section-title">Etiquetas de corte</h2>
+    <ul class="weekly-tags-list">
+        <?php foreach ($taskTags as $tag):
+            $color = WeeklyPlanService::normalizeTagColor($tag['color'] ?? 'lavender');
+            $kindLabel = (($tag['task_kind'] ?? '') === 'work') ? 'Laborales' : 'Personales';
+            $days = $tag['weekdays'] ?? [];
+            $dayBits = [];
+            foreach ($days as $d) {
+                $dayBits[] = WeeklyPlanService::DAY_LABELS[(int) $d] ?? (string) $d;
+            }
+            ?>
+            <li class="weekly-tags-item tag-tint" data-color="<?= e($color) ?>">
+                <div>
+                    <strong><?= e((string) $tag['name']) ?></strong>
+                    <span class="muted small"><?= e($kindLabel) ?> · <?= e(implode(', ', $dayBits)) ?></span>
+                </div>
+                <div class="weekly-tags-item-actions">
+                    <button
+                        type="button"
+                        class="btn btn-ghost btn-sm"
+                        data-edit-tag
+                        data-id="<?= (int) $tag['id'] ?>"
+                        data-name="<?= e((string) $tag['name']) ?>"
+                        data-kind="<?= e((string) ($tag['task_kind'] ?? 'personal')) ?>"
+                        data-color="<?= e($color) ?>"
+                        data-days="<?= e(implode(',', array_map('intval', $days))) ?>"
+                    >Editar</button>
+                    <form method="post" action="<?= e(form_action()) ?>" data-lq-save onsubmit="return confirm('¿Eliminar esta etiqueta? Las tareas quedan sin etiqueta.');">
+                        <?= csrf_field() ?>
+                        <?= route_field('/weekly/tags/' . (int) $tag['id'] . '/delete') ?>
+                        <input type="hidden" name="redirect" value="<?= e('/weekly?' . http_build_query(['week' => $weekParam, 'day' => $dayFilter])) ?>">
+                        <button type="submit" class="btn btn-danger btn-sm">Eliminar</button>
+                    </form>
+                </div>
+            </li>
+        <?php endforeach; ?>
+    </ul>
+</section>
+<?php endif; ?>
+
+<script type="application/json" id="lq-task-tags"><?= json_encode($taskTags ?? [], JSON_UNESCAPED_UNICODE) ?></script>
 <script>
 (function () {
   var today = document.getElementById('weekly-day-today');

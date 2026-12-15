@@ -39,6 +39,7 @@ final class WeeklyPlanController
             'dayFilter' => $dayFilter,
             'todayDate' => $today,
             'stats' => $stats,
+            'taskTags' => $this->plan->listTags($userId),
             'monday' => $bounds['monday'],
             'sunday' => $bounds['sunday'],
             'weekParam' => $bounds['monday']->format('Y-m-d'),
@@ -60,6 +61,7 @@ final class WeeklyPlanController
                 'title' => input('title'),
                 'task_date' => input('task_date'),
                 'task_kind' => input('task_kind'),
+                'tag_id' => input('tag_id'),
                 'notes' => input('notes'),
                 'links' => input('links', []),
                 'start_time' => input('start_time'),
@@ -93,6 +95,7 @@ final class WeeklyPlanController
                 'title' => input('title'),
                 'task_date' => input('task_date'),
                 'task_kind' => input('task_kind'),
+                'tag_id' => input('tag_id'),
                 'notes' => input('notes'),
                 'links' => input('links', []),
                 'start_time' => input('start_time'),
@@ -374,6 +377,60 @@ final class WeeklyPlanController
             respond_saved('Paso eliminado.', $this->safeRedirect());
         } catch (Throwable $e) {
             respond_error('No se pudo eliminar el paso.', $this->safeRedirect());
+        }
+    }
+
+    public function storeTag(): void
+    {
+        Auth::requireLogin();
+        verify_csrf();
+        $userId = Auth::id();
+        try {
+            $id = $this->plan->createTag($userId, [
+                'name' => input('name'),
+                'color' => input('color'),
+                'task_kind' => input('task_kind'),
+                'tag_days' => input('tag_days', []),
+            ]);
+            $this->audit->log($userId, 'weekly.tag_create', 'weekly_task_tag', $id);
+            respond_saved('Etiqueta creada.', $this->safeRedirect());
+        } catch (Throwable $e) {
+            respond_error('No se pudo crear la etiqueta: ' . $e->getMessage(), $this->safeRedirect());
+        }
+    }
+
+    public function updateTag(string $id): void
+    {
+        Auth::requireLogin();
+        verify_csrf();
+        $userId = Auth::id();
+        $tagId = (int) $id;
+        try {
+            $this->plan->updateTag($userId, $tagId, [
+                'name' => input('name'),
+                'color' => input('color'),
+                'task_kind' => input('task_kind'),
+                'tag_days' => input('tag_days', []),
+            ]);
+            $this->audit->log($userId, 'weekly.tag_update', 'weekly_task_tag', $tagId);
+            respond_saved('Etiqueta actualizada.', $this->safeRedirect());
+        } catch (Throwable $e) {
+            respond_error('No se pudo actualizar la etiqueta: ' . $e->getMessage(), $this->safeRedirect());
+        }
+    }
+
+    public function destroyTag(string $id): void
+    {
+        Auth::requireLogin();
+        verify_csrf();
+        $userId = Auth::id();
+        $tagId = (int) $id;
+        try {
+            $this->plan->deleteTag($userId, $tagId);
+            $this->audit->log($userId, 'weekly.tag_delete', 'weekly_task_tag', $tagId);
+            respond_saved('Etiqueta eliminada.', $this->safeRedirect());
+        } catch (Throwable $e) {
+            respond_error('No se pudo eliminar la etiqueta.', $this->safeRedirect());
         }
     }
 

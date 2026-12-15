@@ -97,6 +97,7 @@ final class TodayController
             'yearMonthsChart' => $yearMonthsChart,
             'todayDate' => $todayDate,
             'todayTasks' => $todayTasks,
+            'taskTags' => $weekly->listTags($userId),
             'weekTitleIndex' => WeeklyPlanService::titleIndexFromBoard($weekBoard),
             'todayTaskStats' => [
                 'total' => $taskTotal,

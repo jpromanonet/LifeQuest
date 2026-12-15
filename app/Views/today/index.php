@@ -179,6 +179,8 @@ $hasWeekHours = $weekMinTotal > 0;
         <div class="today-panel-scroll">
             <?php
             $tasks = $todayTasks;
+            $taskTags = $taskTags ?? [];
+            $dayDow = (int) now_local()->format('N');
             $returnPath = '/today';
             $showDelete = false;
             $dayFilter = '';
@@ -307,6 +309,7 @@ $hasWeekHours = $weekMinTotal > 0;
             <input type="text" name="title" id="weeklyTaskTitle" required maxlength="255">
         </label>
         <?php $selectedKind = 'work'; include dirname(__DIR__) . '/partials/task_kind_field.php'; ?>
+        <?php $selectedTagId = 0; $tagSelectId = 'weeklyTaskTag'; include dirname(__DIR__) . '/partials/task_tag_field.php'; ?>
         <div class="form-grid-2">
             <label class="field">
                 <span>Inicio</span>

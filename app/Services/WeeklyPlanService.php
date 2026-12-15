@@ -92,6 +92,42 @@ final class WeeklyPlanService
                 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci"
             );
         }
+
+        $tagsExists = $pdo->query("SHOW TABLES LIKE 'weekly_task_tags'")->fetch();
+        if (!$tagsExists) {
+            $pdo->exec(
+                "CREATE TABLE weekly_task_tags (
+                  id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+                  user_id BIGINT UNSIGNED NOT NULL,
+                  name VARCHAR(80) NOT NULL,
+                  color VARCHAR(24) NOT NULL DEFAULT 'lavender',
+                  task_kind ENUM('work','personal') NOT NULL DEFAULT 'personal',
+                  sort_order INT NOT NULL DEFAULT 0,
+                  created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                  updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+                  deleted_at DATETIME NULL,
+                  KEY idx_weekly_tags_user (user_id, deleted_at, sort_order),
+                  CONSTRAINT fk_weekly_tags_user FOREIGN KEY (user_id) REFERENCES users(id)
+                ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci"
+            );
+        }
+        $tagDaysExists = $pdo->query("SHOW TABLES LIKE 'weekly_task_tag_days'")->fetch();
+        if (!$tagDaysExists) {
+            $pdo->exec(
+                "CREATE TABLE weekly_task_tag_days (
+                  tag_id BIGINT UNSIGNED NOT NULL,
+                  weekday TINYINT UNSIGNED NOT NULL,
+                  PRIMARY KEY (tag_id, weekday),
+                  CONSTRAINT fk_weekly_tag_days_tag FOREIGN KEY (tag_id) REFERENCES weekly_task_tags(id) ON DELETE CASCADE
+                ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci"
+            );
+        }
+        $tagCol = $pdo->query("SHOW COLUMNS FROM weekly_tasks LIKE 'tag_id'")->fetch();
+        if (!$tagCol) {
+            $pdo->exec('ALTER TABLE weekly_tasks ADD COLUMN tag_id BIGINT UNSIGNED NULL AFTER task_kind');
+            $pdo->exec('ALTER TABLE weekly_tasks ADD KEY idx_weekly_tasks_tag (tag_id)');
+        }
+
         $done = true;
     }
 
@@ -262,7 +298,7 @@ final class WeeklyPlanService
         $today = now_local()->format('Y-m-d');
 
         $stmt = Database::pdo()->prepare(
-            'SELECT id, task_date, title, task_kind, notes, image_path, start_time, estimated_minutes, is_done, sort_order, completed_at
+            'SELECT id, task_date, title, task_kind, tag_id, notes, links_json, image_path, start_time, estimated_minutes, is_done, sort_order, completed_at
              FROM weekly_tasks
              WHERE user_id = :uid AND deleted_at IS NULL
                AND task_date BETWEEN :from AND :to
@@ -273,7 +309,7 @@ final class WeeklyPlanService
             'from' => $monday->format('Y-m-d'),
             'to' => $bounds['sunday']->format('Y-m-d'),
         ]);
-        $rows = $this->attachSteps($userId, $stmt->fetchAll());
+        $rows = $this->attachTagMeta($userId, $this->attachSteps($userId, $stmt->fetchAll()));
 
         $byDate = [];
         foreach ($rows as $row) {
@@ -418,13 +454,13 @@ final class WeeklyPlanService
     {
         $this->ensureTable();
         $stmt = Database::pdo()->prepare(
-            'SELECT id, task_date, title, task_kind, notes, image_path, start_time, estimated_minutes, is_done, sort_order, completed_at
+            'SELECT id, task_date, title, task_kind, tag_id, notes, links_json, image_path, start_time, estimated_minutes, is_done, sort_order, completed_at
              FROM weekly_tasks
              WHERE user_id = :uid AND deleted_at IS NULL AND task_date = :d
              ORDER BY sort_order ASC, start_time IS NULL ASC, start_time ASC, id ASC'
         );
         $stmt->execute(['uid' => $userId, 'd' => $date]);
-        return $this->attachSteps($userId, $stmt->fetchAll());
+        return $this->attachTagMeta($userId, $this->attachSteps($userId, $stmt->fetchAll()));
     }
 
     /** @param array{title:string,task_date:string,notes?:?string,repeat_days?:mixed} $data */
@@ -443,6 +479,7 @@ final class WeeklyPlanService
         $notes = $data['notes'] ?? null;
         $linksJson = encode_item_links($data['links'] ?? null);
         $kind = self::normalizeKind($data['task_kind'] ?? 'personal');
+        $tagId = $this->normalizeTagId($userId, $data['tag_id'] ?? null, $kind);
         $startTime = self::normalizeTime($data['start_time'] ?? null);
         $estimated = self::normalizeMinutes($data['estimated_minutes'] ?? null);
         $weekdays = self::normalizeWeekdays($data['repeat_days'] ?? []);
@@ -468,6 +505,7 @@ final class WeeklyPlanService
                 'task_date' => $taskDate,
                 'title' => $title,
                 'task_kind' => $kind,
+                'tag_id' => $tagId,
                 'notes' => $notes,
                 'links_json' => $linksJson,
                 'start_time' => $startTime,
@@ -492,14 +530,17 @@ final class WeeklyPlanService
         $sort = (int) $orderStmt->fetchColumn();
 
         $stmt = $pdo->prepare(
-            'INSERT INTO weekly_tasks (user_id, task_date, title, task_kind, notes, links_json, image_path, start_time, estimated_minutes, sort_order)
-             VALUES (:uid, :d, :title, :kind, :notes, :links, :image, :start_time, :estimated, :sort)'
+            'INSERT INTO weekly_tasks (user_id, task_date, title, task_kind, tag_id, notes, links_json, image_path, start_time, estimated_minutes, sort_order)
+             VALUES (:uid, :d, :title, :kind, :tag_id, :notes, :links, :image, :start_time, :estimated, :sort)'
         );
         $stmt->execute([
             'uid' => $userId,
             'd' => $date,
             'title' => mb_substr((string) $row['title'], 0, 255),
             'kind' => self::normalizeKind($row['task_kind'] ?? 'personal'),
+            'tag_id' => isset($row['tag_id']) && $row['tag_id'] !== null && $row['tag_id'] !== ''
+                ? (int) $row['tag_id']
+                : null,
             'notes' => $row['notes'] ?? null,
             'links' => $row['links_json'] ?? null,
             'image' => $row['image_path'] ?? null,
@@ -559,6 +600,9 @@ final class WeeklyPlanService
         $kind = array_key_exists('task_kind', $data)
             ? self::normalizeKind($data['task_kind'])
             : self::normalizeKind($task['task_kind'] ?? 'personal');
+        $tagId = array_key_exists('tag_id', $data)
+            ? $this->normalizeTagId($userId, $data['tag_id'], $kind)
+            : $this->normalizeTagId($userId, $task['tag_id'] ?? null, $kind);
         $startTime = array_key_exists('start_time', $data)
             ? self::normalizeTime($data['start_time'])
             : ($task['start_time'] ?? null);
@@ -568,7 +612,7 @@ final class WeeklyPlanService
 
         $stmt = Database::pdo()->prepare(
             'UPDATE weekly_tasks
-             SET title = :title, task_kind = :kind, notes = :notes, links_json = :links, task_date = :d,
+             SET title = :title, task_kind = :kind, tag_id = :tag_id, notes = :notes, links_json = :links, task_date = :d,
                  start_time = :start_time, estimated_minutes = :estimated,
                  updated_at = UTC_TIMESTAMP()
              WHERE id = :id AND user_id = :uid AND deleted_at IS NULL'
@@ -576,6 +620,7 @@ final class WeeklyPlanService
         $stmt->execute([
             'title' => mb_substr($title, 0, 255),
             'kind' => $kind,
+            'tag_id' => $tagId,
             'notes' => $notes,
             'links' => $linksJson,
             'd' => $date,
@@ -614,6 +659,9 @@ final class WeeklyPlanService
                 'task_date' => $copyDate,
                 'title' => (string) $source['title'],
                 'task_kind' => $source['task_kind'] ?? 'personal',
+                'tag_id' => isset($source['tag_id']) && $source['tag_id'] !== null && $source['tag_id'] !== ''
+                    ? (int) $source['tag_id']
+                    : null,
                 'notes' => $source['notes'] ?? null,
                 'links_json' => $source['links_json'] ?? null,
                 'image_path' => $source['image_path'] ?? null,
@@ -858,5 +906,230 @@ final class WeeklyPlanService
             'avg_daily_total' => $daysWithTasks > 0 ? round($tasksTotal / $daysWithTasks, 1) : 0.0,
             'days_with_tasks' => $daysWithTasks,
         ];
+    }
+
+    /**
+     * @return list<array{id:int,name:string,color:string,task_kind:string,sort_order:int,weekdays:list<int>}>
+     */
+    public function listTags(int $userId): array
+    {
+        $this->ensureTable();
+        $stmt = Database::pdo()->prepare(
+            'SELECT id, name, color, task_kind, sort_order
+             FROM weekly_task_tags
+             WHERE user_id = :uid AND deleted_at IS NULL
+             ORDER BY task_kind ASC, sort_order ASC, id ASC'
+        );
+        $stmt->execute(['uid' => $userId]);
+        $rows = $stmt->fetchAll();
+        if ($rows === []) {
+            return [];
+        }
+        $ids = array_map(static fn (array $r): int => (int) $r['id'], $rows);
+        $placeholders = implode(',', array_fill(0, count($ids), '?'));
+        $dayStmt = Database::pdo()->prepare(
+            "SELECT tag_id, weekday FROM weekly_task_tag_days WHERE tag_id IN ($placeholders) ORDER BY weekday ASC"
+        );
+        $dayStmt->execute($ids);
+        $daysByTag = [];
+        foreach ($dayStmt->fetchAll() as $day) {
+            $daysByTag[(int) $day['tag_id']][] = (int) $day['weekday'];
+        }
+        $out = [];
+        foreach ($rows as $row) {
+            $id = (int) $row['id'];
+            $out[] = [
+                'id' => $id,
+                'name' => (string) $row['name'],
+                'color' => self::normalizeTagColor($row['color'] ?? 'lavender'),
+                'task_kind' => self::normalizeKind($row['task_kind'] ?? 'personal'),
+                'sort_order' => (int) $row['sort_order'],
+                'weekdays' => $daysByTag[$id] ?? [1, 2, 3, 4, 5, 6, 7],
+            ];
+        }
+
+        return $out;
+    }
+
+    /** @param array{name:string,color?:string,task_kind?:string,tag_days?:mixed} $data */
+    public function createTag(int $userId, array $data): int
+    {
+        $this->ensureTable();
+        $name = trim((string) ($data['name'] ?? ''));
+        if ($name === '') {
+            throw new InvalidArgumentException('El nombre de la etiqueta es obligatorio.');
+        }
+        $kind = self::normalizeKind($data['task_kind'] ?? 'personal');
+        $color = self::normalizeTagColor($data['color'] ?? 'lavender');
+        $weekdays = self::normalizeWeekdays($data['tag_days'] ?? $data['repeat_days'] ?? []);
+        if ($weekdays === []) {
+            $weekdays = [1, 2, 3, 4, 5, 6, 7];
+        }
+        $pdo = Database::pdo();
+        $orderStmt = $pdo->prepare(
+            'SELECT COALESCE(MAX(sort_order), 0) + 1 FROM weekly_task_tags
+             WHERE user_id = :uid AND task_kind = :kind AND deleted_at IS NULL'
+        );
+        $orderStmt->execute(['uid' => $userId, 'kind' => $kind]);
+        $sort = (int) $orderStmt->fetchColumn();
+        $stmt = $pdo->prepare(
+            'INSERT INTO weekly_task_tags (user_id, name, color, task_kind, sort_order)
+             VALUES (:uid, :name, :color, :kind, :sort)'
+        );
+        $stmt->execute([
+            'uid' => $userId,
+            'name' => mb_substr($name, 0, 80),
+            'color' => $color,
+            'kind' => $kind,
+            'sort' => $sort,
+        ]);
+        $id = (int) $pdo->lastInsertId();
+        $this->replaceTagDays($id, $weekdays);
+
+        return $id;
+    }
+
+    /** @param array{name?:string,color?:string,task_kind?:string,tag_days?:mixed} $data */
+    public function updateTag(int $userId, int $tagId, array $data): void
+    {
+        $this->ensureTable();
+        $tag = $this->findTag($userId, $tagId);
+        if ($tag === null) {
+            throw new RuntimeException('Etiqueta no encontrada.');
+        }
+        $name = array_key_exists('name', $data) ? trim((string) $data['name']) : (string) $tag['name'];
+        if ($name === '') {
+            throw new InvalidArgumentException('El nombre de la etiqueta es obligatorio.');
+        }
+        $kind = array_key_exists('task_kind', $data)
+            ? self::normalizeKind($data['task_kind'])
+            : self::normalizeKind($tag['task_kind'] ?? 'personal');
+        $color = array_key_exists('color', $data)
+            ? self::normalizeTagColor($data['color'])
+            : self::normalizeTagColor($tag['color'] ?? 'lavender');
+        $stmt = Database::pdo()->prepare(
+            'UPDATE weekly_task_tags
+             SET name = :name, color = :color, task_kind = :kind, updated_at = UTC_TIMESTAMP()
+             WHERE id = :id AND user_id = :uid AND deleted_at IS NULL'
+        );
+        $stmt->execute([
+            'name' => mb_substr($name, 0, 80),
+            'color' => $color,
+            'kind' => $kind,
+            'id' => $tagId,
+            'uid' => $userId,
+        ]);
+        if (array_key_exists('tag_days', $data) || array_key_exists('repeat_days', $data)) {
+            $weekdays = self::normalizeWeekdays($data['tag_days'] ?? $data['repeat_days'] ?? []);
+            if ($weekdays === []) {
+                $weekdays = [1, 2, 3, 4, 5, 6, 7];
+            }
+            $this->replaceTagDays($tagId, $weekdays);
+        }
+        if ($kind !== self::normalizeKind($tag['task_kind'] ?? 'personal')) {
+            Database::pdo()->prepare(
+                'UPDATE weekly_tasks SET tag_id = NULL
+                 WHERE user_id = :uid AND tag_id = :tid AND deleted_at IS NULL AND task_kind <> :kind'
+            )->execute(['uid' => $userId, 'tid' => $tagId, 'kind' => $kind]);
+        }
+    }
+
+    public function deleteTag(int $userId, int $tagId): void
+    {
+        $this->ensureTable();
+        $tag = $this->findTag($userId, $tagId);
+        if ($tag === null) {
+            throw new RuntimeException('Etiqueta no encontrada.');
+        }
+        $pdo = Database::pdo();
+        $pdo->prepare(
+            'UPDATE weekly_tasks SET tag_id = NULL WHERE user_id = :uid AND tag_id = :tid AND deleted_at IS NULL'
+        )->execute(['uid' => $userId, 'tid' => $tagId]);
+        $pdo->prepare(
+            'UPDATE weekly_task_tags SET deleted_at = UTC_TIMESTAMP()
+             WHERE id = :id AND user_id = :uid AND deleted_at IS NULL'
+        )->execute(['id' => $tagId, 'uid' => $userId]);
+    }
+
+    /** @return array<string,mixed>|null */
+    public function findTag(int $userId, int $tagId): ?array
+    {
+        $this->ensureTable();
+        $stmt = Database::pdo()->prepare(
+            'SELECT * FROM weekly_task_tags WHERE id = :id AND user_id = :uid AND deleted_at IS NULL LIMIT 1'
+        );
+        $stmt->execute(['id' => $tagId, 'uid' => $userId]);
+        $row = $stmt->fetch();
+
+        return $row ?: null;
+    }
+
+    /**
+     * @param list<array<string,mixed>> $tasks
+     * @return list<array<string,mixed>>
+     */
+    private function attachTagMeta(int $userId, array $tasks): array
+    {
+        if ($tasks === []) {
+            return $tasks;
+        }
+        $tags = [];
+        foreach ($this->listTags($userId) as $tag) {
+            $tags[(int) $tag['id']] = $tag;
+        }
+        foreach ($tasks as &$task) {
+            $tid = isset($task['tag_id']) ? (int) $task['tag_id'] : 0;
+            if ($tid > 0 && isset($tags[$tid])) {
+                $task['tag_name'] = $tags[$tid]['name'];
+                $task['tag_color'] = $tags[$tid]['color'];
+            } else {
+                $task['tag_id'] = null;
+                $task['tag_name'] = null;
+                $task['tag_color'] = null;
+            }
+            if (!isset($task['links']) && array_key_exists('links_json', $task)) {
+                $task['links'] = decode_item_links($task['links_json'] ?? null);
+            }
+        }
+        unset($task);
+
+        return $tasks;
+    }
+
+    private function normalizeTagId(int $userId, mixed $raw, string $kind): ?int
+    {
+        if ($raw === null || $raw === '' || (int) $raw <= 0) {
+            return null;
+        }
+        $tag = $this->findTag($userId, (int) $raw);
+        if ($tag === null) {
+            return null;
+        }
+        if (self::normalizeKind($tag['task_kind'] ?? 'personal') !== $kind) {
+            return null;
+        }
+
+        return (int) $tag['id'];
+    }
+
+    public static function normalizeTagColor(mixed $raw): string
+    {
+        $key = strtolower(trim((string) $raw));
+        if ($key !== '' && isset(ScheduleService::COLORS[$key])) {
+            return $key;
+        }
+
+        return 'lavender';
+    }
+
+    /** @param list<int> $weekdays */
+    private function replaceTagDays(int $tagId, array $weekdays): void
+    {
+        $pdo = Database::pdo();
+        $pdo->prepare('DELETE FROM weekly_task_tag_days WHERE tag_id = :tid')->execute(['tid' => $tagId]);
+        $ins = $pdo->prepare('INSERT INTO weekly_task_tag_days (tag_id, weekday) VALUES (:tid, :d)');
+        foreach ($weekdays as $dow) {
+            $ins->execute(['tid' => $tagId, 'd' => $dow]);
+        }
     }
 }
