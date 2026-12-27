@@ -760,6 +760,14 @@
     if (submit) {
       submit.textContent = isEdit ? 'Guardar' : 'Crear etiqueta';
     }
+    var deleteBtn = document.getElementById('weeklyTagDelete');
+    var deleteForm = document.getElementById('weeklyTagDeleteForm');
+    if (deleteBtn) {
+      deleteBtn.hidden = !isEdit;
+    }
+    if (deleteForm && isEdit) {
+      setFormRoute(deleteForm, '/weekly/tags/' + opts.id + '/delete');
+    }
 
     var name = document.getElementById('weeklyTagName');
     if (name) {
@@ -2598,6 +2606,9 @@
     document.addEventListener('submit', function (event) {
       var form = event.target;
       if (!form || form.tagName !== 'FORM') {
+        return;
+      }
+      if (event.defaultPrevented) {
         return;
       }
       if ((form.getAttribute('method') || 'get').toLowerCase() !== 'post') {

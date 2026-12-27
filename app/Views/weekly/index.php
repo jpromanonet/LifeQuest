@@ -161,6 +161,7 @@ $weekUrl = static function (string $week, string $day = 'all') use ($weekParam):
             $taskTags = $taskTags ?? [];
             $dayDow = (int) ($day['dow'] ?? 0);
             $showDelete = true;
+            $tagEditable = true;
             include dirname(__DIR__) . '/partials/task_day_list.php';
             ?>
         </article>
@@ -243,54 +244,20 @@ $weekUrl = static function (string $week, string $day = 'all') use ($weekParam):
         </fieldset>
         <?php $selectedTagDays = [1, 2, 3, 4, 5, 6, 7]; include dirname(__DIR__) . '/partials/task_tag_days_picker.php'; ?>
         <p class="muted small">La etiqueta aparece como corte visual dentro de Laborales o Personales en los días elegidos.</p>
-        <footer class="modal-foot">
-            <button type="button" class="btn btn-ghost" data-close-modal>Cancelar</button>
-            <button type="submit" class="btn btn-primary" id="weeklyTagSubmit">Crear etiqueta</button>
+        <footer class="modal-foot modal-foot-split">
+            <button type="submit" class="btn btn-danger" form="weeklyTagDeleteForm" id="weeklyTagDelete" hidden>Eliminar</button>
+            <div class="btn-row">
+                <button type="button" class="btn btn-ghost" data-close-modal>Cancelar</button>
+                <button type="submit" class="btn btn-primary" id="weeklyTagSubmit">Crear etiqueta</button>
+            </div>
         </footer>
     </form>
+    <form method="post" id="weeklyTagDeleteForm" action="<?= e(form_action()) ?>" hidden data-lq-save onsubmit="return confirm('¿Eliminar esta etiqueta? Las tareas quedan sin etiqueta.');">
+        <?= csrf_field() ?>
+        <input type="hidden" name="r" id="weeklyTagDeleteRoute" value="/weekly/tags/0/delete">
+        <input type="hidden" name="redirect" value="<?= e('/weekly?' . http_build_query(['week' => $weekParam, 'day' => $dayFilter])) ?>">
+    </form>
 </dialog>
-
-<?php if (!empty($taskTags)): ?>
-<section class="card weekly-tags-manage">
-    <h2 class="section-title">Etiquetas de corte</h2>
-    <ul class="weekly-tags-list">
-        <?php foreach ($taskTags as $tag):
-            $color = WeeklyPlanService::normalizeTagColor($tag['color'] ?? 'lavender');
-            $kindLabel = (($tag['task_kind'] ?? '') === 'work') ? 'Laborales' : 'Personales';
-            $days = $tag['weekdays'] ?? [];
-            $dayBits = [];
-            foreach ($days as $d) {
-                $dayBits[] = WeeklyPlanService::DAY_LABELS[(int) $d] ?? (string) $d;
-            }
-            ?>
-            <li class="weekly-tags-item tag-tint" data-color="<?= e($color) ?>">
-                <div>
-                    <strong><?= e((string) $tag['name']) ?></strong>
-                    <span class="muted small"><?= e($kindLabel) ?> · <?= e(implode(', ', $dayBits)) ?></span>
-                </div>
-                <div class="weekly-tags-item-actions">
-                    <button
-                        type="button"
-                        class="btn btn-ghost btn-sm"
-                        data-edit-tag
-                        data-id="<?= (int) $tag['id'] ?>"
-                        data-name="<?= e((string) $tag['name']) ?>"
-                        data-kind="<?= e((string) ($tag['task_kind'] ?? 'personal')) ?>"
-                        data-color="<?= e($color) ?>"
-                        data-days="<?= e(implode(',', array_map('intval', $days))) ?>"
-                    >Editar</button>
-                    <form method="post" action="<?= e(form_action()) ?>" data-lq-save onsubmit="return confirm('¿Eliminar esta etiqueta? Las tareas quedan sin etiqueta.');">
-                        <?= csrf_field() ?>
-                        <?= route_field('/weekly/tags/' . (int) $tag['id'] . '/delete') ?>
-                        <input type="hidden" name="redirect" value="<?= e('/weekly?' . http_build_query(['week' => $weekParam, 'day' => $dayFilter])) ?>">
-                        <button type="submit" class="btn btn-danger btn-sm">Eliminar</button>
-                    </form>
-                </div>
-            </li>
-        <?php endforeach; ?>
-    </ul>
-</section>
-<?php endif; ?>
 
 <script type="application/json" id="lq-task-tags"><?= json_encode($taskTags ?? [], JSON_UNESCAPED_UNICODE) ?></script>
 <script>

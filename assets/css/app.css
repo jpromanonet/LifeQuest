@@ -3391,6 +3391,33 @@ html[data-theme="dark"] .theme-toggle .theme-icon-moon { display: block; }
   color: var(--color-text);
 }
 
+.task-tag-edit {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  font: inherit;
+  color: inherit;
+  letter-spacing: inherit;
+  text-transform: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.task-tag-edit-icon {
+  opacity: 0.35;
+  transition: opacity var(--transition);
+}
+
+.task-tag-edit:hover .task-tag-edit-icon,
+.task-tag-edit:focus-visible .task-tag-edit-icon {
+  opacity: 0.9;
+}
+
 .task-tag-divider--plain {
   background: transparent;
   box-shadow: none;
@@ -3539,38 +3566,6 @@ html[data-theme="dark"] .theme-toggle .theme-icon-moon { display: block; }
 .tag-color-option[data-color="primary"],
 .tag-tint[data-color="primary"] { --tag-swatch: var(--color-primary); --tag-accent: var(--color-primary); --tag-soft: var(--color-primary-soft); }
 
-.weekly-tags-manage {
-  margin-top: 18px;
-}
-
-.weekly-tags-list {
-  list-style: none;
-  margin: 0;
-  padding: 0;
-  display: grid;
-  gap: 8px;
-}
-
-.weekly-tags-item {
-  position: relative;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  padding: 10px 12px;
-  border-radius: 12px;
-}
-
-.weekly-tags-item strong {
-  display: block;
-}
-
-.weekly-tags-item-actions {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-  align-items: center;
-}
 
 .task-when {
   display: inline-flex;

@@ -14,6 +14,7 @@ $taskTags = $taskTags ?? [];
 $returnPath = $returnPath ?? '/weekly';
 $showDelete = !empty($showDelete);
 $dayFilter = $dayFilter ?? '';
+$tagEditable = !empty($tagEditable);
 $dayDow = isset($dayDow) ? (int) $dayDow : 0;
 if ($dayDow < 1 && $tasks !== []) {
     try {
@@ -126,7 +127,24 @@ $renderTaskRow = static function (array $task, string $kind, int $taskIndex) use
             $color = WeeklyPlanService::normalizeTagColor($tag['color'] ?? 'lavender');
             ?>
             <li class="task-tag-divider tag-tint" data-color="<?= e($color) ?>" data-task-kind="<?= e($kind) ?>" data-tag-id="<?= $tid ?>">
-                <span><?= e((string) $tag['name']) ?></span>
+                <?php if ($tagEditable): ?>
+                    <button
+                        type="button"
+                        class="task-tag-edit"
+                        data-edit-tag
+                        data-id="<?= $tid ?>"
+                        data-name="<?= e((string) $tag['name']) ?>"
+                        data-kind="<?= e($kind) ?>"
+                        data-color="<?= e($color) ?>"
+                        data-days="<?= e(implode(',', array_map('intval', $tag['weekdays'] ?? []))) ?>"
+                        title="Editar etiqueta"
+                    >
+                        <span><?= e((string) $tag['name']) ?></span>
+                        <svg class="task-tag-edit-icon" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>
+                    </button>
+                <?php else: ?>
+                    <span><?= e((string) $tag['name']) ?></span>
+                <?php endif; ?>
             </li>
             <?php foreach ($tagTasks as $task):
                 $renderTaskRow($task, $kind, $taskIndex);
