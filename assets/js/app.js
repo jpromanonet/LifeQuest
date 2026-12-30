@@ -1695,6 +1695,10 @@
       applyMonthChecks(checked, grid, document.getElementById('habitEditProgressLabel'));
       syncHabitEditMode(source.getAttribute('data-tracking-mode') || 'months');
       updateHabitUnitsLabel();
+      var tagSelect = document.getElementById('habitEditTag');
+      if (tagSelect) {
+        tagSelect.value = source.getAttribute('data-tag') || '';
+      }
       return dialog;
     }
 
@@ -1896,7 +1900,7 @@
 
   function initHabitDragReorder() {
     var list = document.querySelector('.habit-list-full');
-    if (!list) {
+    if (!list || list.classList.contains('habits-locked')) {
       return;
     }
     var dragging = null;
@@ -4047,6 +4051,218 @@
     }
   }
 
+  function openWorkHabitTagModal(opts) {
+    opts = opts || {};
+    var dialog = document.getElementById('workHabitTagModal');
+    var form = document.getElementById('workHabitTagForm');
+    var route = document.getElementById('workHabitTagRoute');
+    if (!dialog || !form || !route) {
+      return;
+    }
+    var isEdit = !!opts.id;
+    route.value = isEdit ? '/habits-laborales/tags/' + opts.id : '/habits-laborales/tags';
+    setFormRoute(form, route.value);
+    var heading = document.getElementById('workHabitTagModalTitle');
+    var submit = document.getElementById('workHabitTagSubmit');
+    if (heading) {
+      heading.textContent = isEdit ? 'Editar etiqueta' : 'Nueva etiqueta';
+    }
+    if (submit) {
+      submit.textContent = isEdit ? 'Guardar' : 'Crear etiqueta';
+    }
+    var deleteBtn = document.getElementById('workHabitTagDelete');
+    var deleteForm = document.getElementById('workHabitTagDeleteForm');
+    if (deleteBtn) {
+      deleteBtn.hidden = !isEdit;
+    }
+    if (deleteForm && isEdit) {
+      setFormRoute(deleteForm, '/habits-laborales/tags/' + opts.id + '/delete');
+    }
+    var name = document.getElementById('workHabitTagName');
+    if (name) {
+      name.value = opts.name || '';
+    }
+    var color = opts.color || 'lavender';
+    var colorMatched = false;
+    form.querySelectorAll('input[name="color"]').forEach(function (radio) {
+      var on = radio.value === color;
+      radio.checked = on;
+      if (on) {
+        colorMatched = true;
+      }
+    });
+    if (!colorMatched) {
+      var lavender = form.querySelector('input[name="color"][value="lavender"]');
+      if (lavender) {
+        lavender.checked = true;
+      }
+    }
+    if (typeof dialog.showModal === 'function') {
+      dialog.showModal();
+    }
+    if (name) {
+      name.focus();
+    }
+  }
+
+  function initWorkHabitTags() {
+    document.querySelectorAll('[data-open-work-tag-modal]').forEach(function (btn) {
+      btn.addEventListener('click', function () {
+        openWorkHabitTagModal();
+      });
+    });
+    document.querySelectorAll('[data-edit-work-tag]').forEach(function (btn) {
+      btn.addEventListener('click', function () {
+        openWorkHabitTagModal({
+          id: btn.getAttribute('data-id') || '',
+          name: btn.getAttribute('data-name') || '',
+          color: btn.getAttribute('data-color') || 'lavender',
+        });
+      });
+    });
+  }
+
+  function initWorkHabitDrag() {
+    var list = document.querySelector('.work-habit-list');
+    if (!list || list.classList.contains('habits-locked')) {
+      return;
+    }
+    var dragging = null;
+    var snapshot = '';
+
+    function tagOfRow(row) {
+      var prev = row.previousElementSibling;
+      while (prev) {
+        if (prev.classList.contains('task-tag-divider')) {
+          return prev.getAttribute('data-tag-id') || '0';
+        }
+        prev = prev.previousElementSibling;
+      }
+      return '0';
+    }
+
+    function currentItems() {
+      var items = [];
+      list.querySelectorAll('.habit-row[data-habit-id]').forEach(function (row) {
+        items.push({
+          id: parseInt(row.getAttribute('data-habit-id') || '0', 10),
+          tag_id: parseInt(tagOfRow(row) || '0', 10),
+        });
+      });
+      return items;
+    }
+
+    function renumberRows() {
+      list.querySelectorAll('.habit-row[data-habit-id]').forEach(function (row, index) {
+        var n = index + 1;
+        var numEl = row.querySelector('.habit-num');
+        if (numEl) {
+          numEl.textContent = String(n);
+        }
+        row.setAttribute('data-color-group', String(Math.floor((n - 1) / 3) % 12));
+        row.setAttribute('data-tag-id', tagOfRow(row));
+        row.setAttribute('data-tag', tagOfRow(row));
+      });
+    }
+
+    function saveItems() {
+      var items = currentItems();
+      var next = JSON.stringify(items);
+      if (next === snapshot) {
+        return;
+      }
+      renumberRows();
+      var csrfInput = document.querySelector('input[name="_csrf"]');
+      var body = new FormData();
+      body.append('_csrf', csrfInput ? csrfInput.value : '');
+      body.append('r', '/habits-laborales/reorder');
+      body.append('items', next);
+      fetch(appIndex(), {
+        method: 'POST',
+        body: body,
+        credentials: 'same-origin',
+        headers: { Accept: 'application/json', 'X-Requested-With': 'XMLHttpRequest' },
+      })
+        .then(function (res) {
+          return res.json();
+        })
+        .then(function (data) {
+          if (!data || !data.ok) {
+            showToast('No se pudo guardar el cambio.', true);
+            return;
+          }
+          showToast('Hábito actualizado.', false);
+        })
+        .catch(function () {
+          showToast('Error de red al mover el hábito.', true);
+        });
+    }
+
+    function rowAfterY(y) {
+      var nodes = Array.prototype.slice.call(
+        list.querySelectorAll('.habit-row[data-habit-id]:not(.is-dragging), .task-tag-divider')
+      );
+      var closest = null;
+      var closestOffset = -Infinity;
+      nodes.forEach(function (node) {
+        var box = node.getBoundingClientRect();
+        var offset = y - box.top - box.height / 2;
+        if (offset < 0 && offset > closestOffset) {
+          closestOffset = offset;
+          closest = node;
+        }
+      });
+      return closest;
+    }
+
+    list.querySelectorAll('.habit-row[data-habit-id]').forEach(function (row) {
+      var handle = row.querySelector('[data-drag-handle]');
+      if (!handle) {
+        return;
+      }
+      handle.addEventListener('mousedown', function () {
+        row.draggable = true;
+      });
+      row.addEventListener('dragstart', function (event) {
+        dragging = row;
+        snapshot = JSON.stringify(currentItems());
+        row.classList.add('is-dragging');
+        if (event.dataTransfer) {
+          event.dataTransfer.effectAllowed = 'move';
+          event.dataTransfer.setData('text/plain', row.getAttribute('data-habit-id') || '');
+        }
+      });
+      row.addEventListener('dragend', function () {
+        row.draggable = false;
+        row.classList.remove('is-dragging');
+        if (dragging === row) {
+          dragging = null;
+          saveItems();
+        }
+      });
+    });
+
+    list.addEventListener('dragover', function (event) {
+      if (!dragging) {
+        return;
+      }
+      event.preventDefault();
+      var after = rowAfterY(event.clientY);
+      if (after && after.classList.contains('task-tag-divider')) {
+        after.after(dragging);
+      } else if (after === null) {
+        list.appendChild(dragging);
+      } else if (after !== dragging) {
+        list.insertBefore(dragging, after);
+      }
+    });
+    list.addEventListener('drop', function (event) {
+      if (dragging) {
+        event.preventDefault();
+      }
+    });
+  }
+
   document.addEventListener('DOMContentLoaded', function () {
     initScrollMemory();
     initTheme();
@@ -4069,6 +4285,8 @@
     initHorizonEditModal();
     initHabitEditModal();
     initHabitDragReorder();
+    initWorkHabitTags();
+    initWorkHabitDrag();
     initExerciseDragReorder();
     initExerciseRename();
     initTaskKindDrag();

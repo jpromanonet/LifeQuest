@@ -49,6 +49,13 @@ $router->post('/habits/{id}/months', [$habits, 'toggleMonth']);
 $router->post('/habits/{id}/units', [$habits, 'bumpUnits']);
 $router->post('/habits/{id}/qty', [$habits, 'addQty']);
 $router->post('/habits/{id}', [$habits, 'update']);
+$router->get('/habits-laborales', [$habits, 'workIndex']);
+$router->post('/habits-laborales', [$habits, 'storeWork']);
+$router->post('/habits-laborales/reorder', [$habits, 'reorderWork']);
+$router->post('/habits-laborales/tags', [$habits, 'storeWorkTag']);
+$router->post('/habits-laborales/tags/{id}', [$habits, 'updateWorkTag']);
+$router->post('/habits-laborales/tags/{id}/delete', [$habits, 'destroyWorkTag']);
+$router->post('/today/vacation', [$habits, 'toggleVacation']);
 
 $metrics = new MetricsController();
 $router->get('/metrics', [$metrics, 'index']);

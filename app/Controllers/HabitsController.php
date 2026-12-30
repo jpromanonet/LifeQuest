@@ -102,9 +102,12 @@ final class HabitsController
             ? '/habits'
             : '/habits?' . http_build_query(['date' => $habitDateYmd]);
 
+        $vacationLocked = $this->habits->isVacationDay($userId, $habitDateYmd);
+
         view('habits/index', [
-            'title' => 'Hábitos',
+            'title' => 'Hábitos personales',
             'currentNav' => 'habits',
+            'vacationLocked' => $vacationLocked,
             'habits' => $list,
             'selected' => $selected,
             'selectedMonths' => $selectedMonths,
@@ -155,6 +158,7 @@ final class HabitsController
 
         try {
             $payload = $this->habitPayloadFromRequest();
+            $payload['scope'] = HabitService::SCOPE_PERSONAL;
             if ($payload['name'] === '') {
                 throw new InvalidArgumentException('El nombre del hábito es obligatorio.');
             }
@@ -163,6 +167,171 @@ final class HabitsController
             respond_saved('Hábito creado.', '/habits');
         } catch (Throwable $e) {
             respond_error('No se pudo crear el hábito: ' . $e->getMessage(), '/habits');
+        }
+    }
+
+    public function workIndex(): void
+    {
+        Auth::requireLogin();
+        $userId = Auth::id();
+        $this->habits->ensureSchema();
+
+        $now = now_local();
+        $todayYmd = $now->format('Y-m-d');
+        $list = $this->habits->listActive($userId, HabitService::SCOPE_WORK);
+        $logsDay = $this->habits->logsForDate($userId, $todayYmd);
+        $habitYear = (int) $now->format('Y');
+        foreach ($list as &$habit) {
+            $habit['log'] = $logsDay[(int) $habit['id']] ?? null;
+            $habit['log_status'] = $habit['log']['status'] ?? null;
+            $habit['log_quantity'] = isset($habit['log']['quantity']) ? (float) $habit['log']['quantity'] : 0.0;
+            if (($habit['tracking_mode'] ?? '') === 'months') {
+                $mp = $this->habits->monthProgress($userId, (int) $habit['id'], $habitYear);
+                $habit['month_checks'] = $mp['months'];
+                $habit['progress_percent'] = $mp['percent'];
+                $habit['months_checked'] = $mp['checked'];
+            }
+        }
+        unset($habit);
+
+        view('work_habits/index', [
+            'title' => 'Hábitos laborales',
+            'currentNav' => 'work_habits',
+            'habits' => $list,
+            'workTags' => $this->habits->listWorkTags($userId),
+            'monthLabels' => MonthProgress::MONTH_LABELS,
+            'habitYear' => $habitYear,
+            'todayDate' => $todayYmd,
+            'vacationLocked' => $this->habits->isVacationDay($userId, $todayYmd),
+            'flashSuccess' => flash('success'),
+            'flashError' => flash('error'),
+        ]);
+    }
+
+    public function storeWork(): void
+    {
+        Auth::requireLogin();
+        verify_csrf();
+        $userId = Auth::id();
+        try {
+            $payload = $this->habitPayloadFromRequest();
+            $payload['scope'] = HabitService::SCOPE_WORK;
+            $payload['frequency_type'] = 'daily';
+            $payload['days'] = null;
+            $payload['tag_id'] = input('tag_id');
+            if ($payload['name'] === '') {
+                throw new InvalidArgumentException('El nombre del hábito es obligatorio.');
+            }
+            $id = $this->habits->create($userId, $payload);
+            $this->audit->log($userId, 'habit.create', 'habit', $id, ['scope' => 'work']);
+            respond_saved('Hábito laboral creado.', '/habits-laborales');
+        } catch (Throwable $e) {
+            respond_error('No se pudo crear el hábito: ' . $e->getMessage(), '/habits-laborales');
+        }
+    }
+
+    public function storeWorkTag(): void
+    {
+        Auth::requireLogin();
+        verify_csrf();
+        $userId = Auth::id();
+        try {
+            $id = $this->habits->createWorkTag($userId, [
+                'name' => input('name'),
+                'color' => input('color'),
+            ]);
+            $this->audit->log($userId, 'habit.work_tag_create', 'work_habit_tag', $id);
+            respond_saved('Etiqueta creada.', '/habits-laborales');
+        } catch (Throwable $e) {
+            respond_error('No se pudo crear la etiqueta: ' . $e->getMessage(), '/habits-laborales');
+        }
+    }
+
+    public function updateWorkTag(string $id): void
+    {
+        Auth::requireLogin();
+        verify_csrf();
+        $userId = Auth::id();
+        $tagId = (int) $id;
+        try {
+            $this->habits->updateWorkTag($userId, $tagId, [
+                'name' => input('name'),
+                'color' => input('color'),
+            ]);
+            $this->audit->log($userId, 'habit.work_tag_update', 'work_habit_tag', $tagId);
+            respond_saved('Etiqueta actualizada.', '/habits-laborales');
+        } catch (Throwable $e) {
+            respond_error('No se pudo actualizar la etiqueta: ' . $e->getMessage(), '/habits-laborales');
+        }
+    }
+
+    public function destroyWorkTag(string $id): void
+    {
+        Auth::requireLogin();
+        verify_csrf();
+        $userId = Auth::id();
+        $tagId = (int) $id;
+        try {
+            $this->habits->deleteWorkTag($userId, $tagId);
+            $this->audit->log($userId, 'habit.work_tag_delete', 'work_habit_tag', $tagId);
+            respond_saved('Etiqueta eliminada.', '/habits-laborales');
+        } catch (Throwable $e) {
+            respond_error('No se pudo eliminar la etiqueta.', '/habits-laborales');
+        }
+    }
+
+    public function reorderWork(): void
+    {
+        Auth::requireLogin();
+        verify_csrf();
+        $userId = Auth::id();
+        $raw = input('items') ?? input('order') ?? [];
+        if (is_string($raw)) {
+            $decoded = json_decode($raw, true);
+            $raw = is_array($decoded) ? $decoded : [];
+        }
+        $items = [];
+        if (is_array($raw)) {
+            foreach ($raw as $row) {
+                if (is_array($row)) {
+                    $items[] = [
+                        'id' => (int) ($row['id'] ?? 0),
+                        'tag_id' => (int) ($row['tag_id'] ?? 0),
+                    ];
+                } else {
+                    $items[] = ['id' => (int) $row, 'tag_id' => 0];
+                }
+            }
+        }
+        try {
+            $this->habits->reorder($userId, $items, HabitService::SCOPE_WORK);
+            $this->audit->log($userId, 'habit.work_reorder', 'habit', null, ['items' => $items]);
+            if ($this->wantsJson()) {
+                json_response(['ok' => true]);
+            }
+            flash('success', 'Orden actualizado.');
+        } catch (Throwable $e) {
+            if ($this->wantsJson()) {
+                json_response(['ok' => false], 422);
+            }
+            flash('error', 'No se pudo reordenar.');
+        }
+        redirect('/habits-laborales');
+    }
+
+    public function toggleVacation(): void
+    {
+        Auth::requireLogin();
+        verify_csrf();
+        $userId = Auth::id();
+        $today = now_local()->format('Y-m-d');
+        $on = (string) input('on', '0') === '1';
+        try {
+            $this->habits->setVacationDay($userId, $today, $on);
+            $this->audit->log($userId, $on ? 'vacation.on' : 'vacation.off', 'vacation', null, ['date' => $today]);
+            respond_saved($on ? 'Modo vacaciones activado.' : 'Modo vacaciones desactivado.', '/today');
+        } catch (Throwable $e) {
+            respond_error('No se pudo cambiar el modo vacaciones.', '/today');
         }
     }
 
@@ -175,14 +344,21 @@ final class HabitsController
 
         try {
             $payload = $this->habitPayloadFromRequest();
+            $existing = $this->habits->find($userId, $habitId);
+            $home = $this->homeForHabit($existing);
+            if ($existing && ($existing['scope'] ?? '') === HabitService::SCOPE_WORK) {
+                $payload['frequency_type'] = 'daily';
+                $payload['days'] = null;
+                $payload['tag_id'] = input('tag_id');
+            }
             if ($payload['name'] === '') {
                 throw new InvalidArgumentException('El nombre del hábito es obligatorio.');
             }
             $this->habits->update($userId, $habitId, $payload);
             $this->audit->log($userId, 'habit.update', 'habit', $habitId);
-            respond_saved('Hábito actualizado.', '/habits');
+            respond_saved('Hábito actualizado.', $home);
         } catch (Throwable $e) {
-            respond_error('No se pudo actualizar el hábito: ' . $e->getMessage(), '/habits');
+            respond_error('No se pudo actualizar el hábito: ' . $e->getMessage(), $this->homeForHabit($this->habits->find($userId, $habitId)));
         }
     }
 
@@ -194,9 +370,10 @@ final class HabitsController
         $habitId = (int) $id;
 
         try {
+            $home = $this->homeForHabit($this->habits->find($userId, $habitId));
             $this->habits->archive($userId, $habitId);
             $this->audit->log($userId, 'habit.archive', 'habit', $habitId);
-            respond_saved('Hábito archivado.', '/habits');
+            respond_saved('Hábito archivado.', $home);
         } catch (Throwable $e) {
             respond_error('No se pudo archivar el hábito.', '/habits');
         }
@@ -210,9 +387,10 @@ final class HabitsController
         $habitId = (int) $id;
 
         try {
+            $home = $this->homeForHabit($this->habits->find($userId, $habitId));
             $this->habits->delete($userId, $habitId);
             $this->audit->log($userId, 'habit.delete', 'habit', $habitId);
-            respond_saved('Hábito eliminado.', '/habits');
+            respond_saved('Hábito eliminado.', $home);
         } catch (Throwable $e) {
             respond_error('No se pudo eliminar el hábito.', '/habits');
         }
@@ -234,7 +412,7 @@ final class HabitsController
         }
 
         try {
-            $this->habits->reorder($userId, array_map('intval', $ids));
+            $this->habits->reorder($userId, array_map('intval', $ids), HabitService::SCOPE_PERSONAL);
             $this->audit->log($userId, 'habit.reorder', 'habit', null, ['order' => $ids]);
             if ($this->wantsJson()) {
                 json_response(['ok' => true]);
@@ -310,7 +488,7 @@ final class HabitsController
                 json_response(['ok' => true, 'progress' => $progress]);
             }
             flash('success', 'Mes actualizado.');
-            redirect('/habits');
+            redirect($this->homeForHabit($this->habits->find($userId, $habitId)));
         } catch (Throwable $e) {
             if ($this->wantsJson()) {
                 json_response(['ok' => false, 'error' => $e->getMessage()], 422);
@@ -384,7 +562,7 @@ final class HabitsController
                 json_response(['ok' => true, 'progress' => $result]);
             }
             flash('success', 'Progreso actualizado.');
-            redirect('/habits');
+            redirect($this->homeForHabit($this->habits->find($userId, $habitId)));
         } catch (Throwable $e) {
             if ($this->wantsJson()) {
                 json_response(['ok' => false, 'error' => $e->getMessage()], 422);
@@ -392,6 +570,15 @@ final class HabitsController
             flash('error', 'No se pudo actualizar las unidades.');
             redirect('/habits');
         }
+    }
+
+    /** @param array<string,mixed>|null $habit */
+    private function homeForHabit(?array $habit): string
+    {
+        if ($habit && ($habit['scope'] ?? '') === HabitService::SCOPE_WORK) {
+            return '/habits-laborales';
+        }
+        return '/habits';
     }
 
     /** @return array<string, mixed> */

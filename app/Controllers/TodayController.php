@@ -17,6 +17,8 @@ final class TodayController
 
         $habits->ensureSystemHabits($userId);
         $todayHabits = $habits->todayHabits($userId, $todayYmd);
+        $todayWorkHabits = $habits->todayWorkHabits($userId, $todayYmd);
+        $vacationOn = $habits->isVacationDay($userId, $todayYmd);
         $suggestedFriend = (new FriendService())->nextSuggestion($userId, $todayYmd);
         foreach ($todayHabits as &$th) {
             if (($th['habit_key'] ?? '') === HabitService::KEY_TALK_FRIEND) {
@@ -88,6 +90,9 @@ final class TodayController
             'firstName' => first_name((string) ($user['name'] ?? '')),
             'todayLabel' => $this->formatSpanishDate($now),
             'todayHabits' => $todayHabits,
+            'todayWorkHabits' => $todayWorkHabits,
+            'workTags' => $habits->listWorkTags($userId),
+            'vacationOn' => $vacationOn,
             'overview' => $overview,
             'habitsDone' => $habitsDone,
             'habitsTotal' => $habitsTotal,
@@ -157,6 +162,7 @@ final class TodayController
         for ($i = 0; $i < 7; $i++) {
             $day = $monday->modify('+' . $i . ' day');
             $dayHabits = $habits->todayHabits($userId, $day->format('Y-m-d'));
+            $vacationDay = $habits->isVacationDay($userId, $day->format('Y-m-d'));
             $count = count($dayHabits);
             $share = $count > 0 ? round(100 / $count, 2) : 0.0;
             $dayMap = [];
@@ -175,7 +181,7 @@ final class TodayController
                     $target = (float) ($habit['target_per_period'] ?? (($habit['habit_key'] ?? '') === HabitService::KEY_FRUIT ? 3 : 2000));
                     $done = (float) ($habit['log_quantity'] ?? 0) + 0.0001 >= $target;
                 }
-                $dayMap[$id] = $done ? $share : 0.0;
+                $dayMap[$id] = ($vacationDay || $done) ? $share : 0.0;
             }
             $perDay[] = $dayMap;
         }

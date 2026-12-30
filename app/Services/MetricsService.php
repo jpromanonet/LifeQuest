@@ -43,7 +43,9 @@ final class MetricsService
 
         $today = now_local();
         $todayHabits = $this->habits->todayHabits($userId, $today->format('Y-m-d'));
-        $habitsComplianceToday = $this->complianceRatio($todayHabits);
+        $habitsComplianceToday = $this->habits->isVacationDay($userId, $today->format('Y-m-d'))
+            ? 100.0
+            : $this->complianceRatio($todayHabits);
 
         $activeHabits = $this->habits->listActive($userId);
         $bestCurrentStreak = 0;
@@ -110,7 +112,8 @@ final class MetricsService
         $goalStats = $this->goalStats($userId, $year, null);
         $atRisk = $this->countAtRisk($userId, $year, null);
         $todayHabits = $this->habits->todayHabits($userId, $today->format('Y-m-d'));
-        $habitsToday = $this->complianceRatio($todayHabits);
+        $vacationToday = $this->habits->isVacationDay($userId, $today->format('Y-m-d'));
+        $habitsToday = $vacationToday ? 100.0 : $this->complianceRatio($todayHabits);
         $activeHabits = count($this->habits->listActive($userId));
         $books = $this->bookStats($userId, $year);
         $activeDays = $this->activeHabitDays($userId, $year);
@@ -145,7 +148,7 @@ final class MetricsService
             [
                 'label' => 'Actividad del día (hábitos)',
                 'value' => number_format($habitsToday, 0) . '%',
-                'hint' => count($todayHabits) . ' programados hoy',
+                'hint' => $vacationToday ? 'Vacaciones' : (count($todayHabits) . ' programados hoy'),
                 'percent' => $habitsToday,
             ],
             [
@@ -981,7 +984,12 @@ final class MetricsService
         $percents = [];
         for ($i = 0; $i < 7; $i++) {
             $day = $monday->modify('+' . $i . ' day');
-            $dayHabits = $this->habits->todayHabits($userId, $day->format('Y-m-d'));
+            $dayYmd = $day->format('Y-m-d');
+            if ($this->habits->isVacationDay($userId, $dayYmd)) {
+                $percents[] = 100.0;
+                continue;
+            }
+            $dayHabits = $this->habits->todayHabits($userId, $dayYmd);
             $percents[] = $this->complianceRatio($dayHabits);
         }
         return $percents;
@@ -1059,10 +1067,18 @@ final class MetricsService
             }
         }
 
+        $vacationDays = $this->habits->vacationDateSet($userId, $start->format('Y-m-d'), $today->format('Y-m-d'));
         $heatmap = [];
         for ($i = 0; $i < $days; $i++) {
             $day = $start->modify('+' . $i . ' day');
             $dateStr = $day->format('Y-m-d');
+            if (isset($vacationDays[$dateStr])) {
+                $heatmap[] = [
+                    'date' => $dateStr,
+                    'value' => 1.0,
+                ];
+                continue;
+            }
             $scheduled = 0;
             $done = 0;
             foreach ($activeHabits as $habit) {

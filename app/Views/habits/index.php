@@ -18,6 +18,7 @@ $habitNextWeek = $habitNextWeek ?? $habitDate;
 $canGoNextHabitWeek = $canGoNextHabitWeek ?? false;
 $isCurrentHabitWeek = $isCurrentHabitWeek ?? true;
 $habitReturnPath = $habitReturnPath ?? '/habits';
+$vacationLocked = !empty($vacationLocked);
 $realTodayDate = $todayDate;
 
 $habitDayUrl = static function (string $date) use ($realTodayDate): string {
@@ -29,13 +30,16 @@ $habitDayUrl = static function (string $date) use ($realTodayDate): string {
 ?>
 <section class="page-header with-actions">
     <div>
-        <h1>Hábitos</h1>
+        <h1>Hábitos personales</h1>
         <p class="muted">Seguimiento por meses o por unidades (libros, km, etc.)</p>
     </div>
     <button type="button" class="btn btn-primary" data-open-modal="habitModal">+ Nuevo hábito</button>
 </section>
 
 <div class="card">
+    <?php if ($vacationLocked): ?>
+        <p class="vacation-lock-note">Modo vacaciones: estos hábitos están bloqueados.</p>
+    <?php endif; ?>
     <div class="habit-day-bar">
         <label class="habit-day-select-wrap" for="habitDaySelect">
             <span class="muted small">Día</span>
@@ -60,7 +64,7 @@ $habitDayUrl = static function (string $date) use ($realTodayDate): string {
             <?php endif; ?>
         </div>
     </div>
-    <ul class="habit-list habit-list-full">
+    <ul class="habit-list habit-list-full<?= $vacationLocked ? ' habits-locked' : '' ?>">
         <?php if ($habits === []): ?>
             <li class="empty-state">Todavía no tenés hábitos activos.</li>
         <?php endif; ?>
@@ -171,7 +175,7 @@ $habitDayUrl = static function (string $date) use ($realTodayDate): string {
                         <input type="hidden" name="friend_id" value="<?= (int) $friend['id'] ?>">
                     <?php endif; ?>
                     <label class="check-toggle" title="<?= $isHabitToday ? 'Marcar hecho hoy' : 'Marcar hecho ese día' ?>">
-                        <input type="checkbox" <?= $done ? 'checked' : '' ?> aria-label="Marcar <?= e((string) $habit['name']) ?>">
+                        <input type="checkbox" <?= $done ? 'checked' : '' ?> <?= $vacationLocked ? 'disabled' : '' ?> aria-label="Marcar <?= e((string) $habit['name']) ?>">
                         <span></span>
                     </label>
                 </form>

@@ -3,6 +3,8 @@
 /** @var string $firstName */
 /** @var string $todayLabel */
 /** @var list<array<string,mixed>> $todayHabits */
+/** @var list<array<string,mixed>> $todayWorkHabits */
+/** @var bool $vacationOn */
 /** @var array $overview */
 /** @var int $habitsDone */
 /** @var int $habitsTotal */
@@ -44,12 +46,29 @@ $todayHoursPct = $todayMinTotal > 0 ? (int) min(100, round(($todayMinDone / $tod
 $weekHoursPct = $weekMinTotal > 0 ? (int) min(100, round(($weekMinDone / $weekMinTotal) * 100)) : 0;
 $hasTodayHours = $todayMinTotal > 0;
 $hasWeekHours = $weekMinTotal > 0;
+$vacationOn = !empty($vacationOn);
+$todayWorkHabits = $todayWorkHabits ?? [];
+$workTags = $workTags ?? [];
 ?>
-<section class="page-header">
+<section class="page-header with-actions">
     <div>
         <h1><?= e($greeting) ?>, <?= e($firstName) ?></h1>
         <p class="muted"><?= e($todayLabel) ?>.</p>
     </div>
+    <form method="post" action="<?= e(form_action()) ?>" class="vacation-switch-form" data-lq-save>
+        <?= csrf_field() ?>
+        <?= route_field('/today/vacation') ?>
+        <input type="hidden" name="on" value="<?= $vacationOn ? '0' : '1' ?>">
+        <button
+            type="submit"
+            class="vacation-switch<?= $vacationOn ? ' is-on' : '' ?>"
+            role="switch"
+            aria-checked="<?= $vacationOn ? 'true' : 'false' ?>"
+        >
+            <span class="vacation-switch-track" aria-hidden="true"><span class="vacation-switch-thumb"></span></span>
+            <span>Vacaciones</span>
+        </button>
+    </form>
 </section>
 
 <section class="kpi-grid">
@@ -68,8 +87,13 @@ $hasWeekHours = $weekMinTotal > 0;
     </article>
     <article class="card kpi-card kpi-card--mint">
         <div class="kpi-label">Hábitos de hoy</div>
-        <div class="kpi-value"><?= (int) $habitsDone ?>/<?= (int) $habitsTotal ?></div>
-        <div class="progress"><span style="width:<?= $habitsTotal > 0 ? e((string) round(($habitsDone / $habitsTotal) * 100)) : '0' ?>%"></span></div>
+        <?php if ($vacationOn): ?>
+            <div class="kpi-value kpi-value--vacation">Vacaciones</div>
+            <div class="progress"><span style="width:100%"></span></div>
+        <?php else: ?>
+            <div class="kpi-value"><?= (int) $habitsDone ?>/<?= (int) $habitsTotal ?></div>
+            <div class="progress"><span style="width:<?= $habitsTotal > 0 ? e((string) round(($habitsDone / $habitsTotal) * 100)) : '0' ?>%"></span></div>
+        <?php endif; ?>
     </article>
 </section>
 
@@ -77,10 +101,14 @@ $hasWeekHours = $weekMinTotal > 0;
     <article class="card today-panel today-panel--scroll">
         <div class="card-header">
             <h2>Hábitos de hoy</h2>
-            <a class="text-link" href="<?= e(url('/habits')) ?>">Ver todos →</a>
+            <a class="text-link" href="<?= e(url('/habits')) ?>">Personales →</a>
         </div>
         <div class="today-panel-scroll">
-            <ul class="habit-list">
+            <?php if ($vacationOn): ?>
+                <p class="vacation-lock-note">Modo vacaciones: los hábitos están bloqueados.</p>
+            <?php endif; ?>
+            <p class="today-habit-kicker">Personales</p>
+            <ul class="habit-list<?= $vacationOn ? ' habits-locked' : '' ?>">
                 <?php if ($todayHabits === []): ?>
                     <li class="empty-state">No hay hábitos programados para hoy.</li>
                 <?php endif; ?>
@@ -122,7 +150,7 @@ $hasWeekHours = $weekMinTotal > 0;
                                 <input type="hidden" name="friend_id" value="<?= (int) $friend['id'] ?>">
                             <?php endif; ?>
                             <label class="check-toggle">
-                                <input type="checkbox" <?= $done ? 'checked' : '' ?> aria-label="Marcar <?= e((string) $habit['name']) ?>">
+                                <input type="checkbox" <?= $done ? 'checked' : '' ?> <?= $vacationOn ? 'disabled' : '' ?> aria-label="Marcar <?= e((string) $habit['name']) ?>">
                                 <span></span>
                             </label>
                         </form>
@@ -130,6 +158,71 @@ $hasWeekHours = $weekMinTotal > 0;
                     </li>
                 <?php endforeach; ?>
             </ul>
+            <div class="today-work-habits">
+                <div class="today-work-habits-head">
+                    <p class="today-habit-kicker">Laborales</p>
+                    <a class="text-link" href="<?= e(url('/habits-laborales')) ?>">Ver todos →</a>
+                </div>
+                <ul class="habit-list<?= $vacationOn ? ' habits-locked' : '' ?>">
+                    <?php if ($todayWorkHabits === []): ?>
+                        <li class="empty-state">No hay hábitos laborales.</li>
+                    <?php endif; ?>
+                    <?php
+                    $workByTag = [];
+                    $workPlain = [];
+                    $workTagIds = [];
+                    foreach ($workTags as $tag) {
+                        $workTagIds[(int) $tag['id']] = $tag;
+                    }
+                    foreach ($todayWorkHabits as $habit) {
+                        $tid = (int) ($habit['tag_id'] ?? 0);
+                        if ($tid > 0 && isset($workTagIds[$tid])) {
+                            $workByTag[$tid][] = $habit;
+                        } else {
+                            $workPlain[] = $habit;
+                        }
+                    }
+                    $renderTodayWorkHabit = static function (array $habit) use ($todayDate, $vacationOn): void {
+                        $done = ($habit['log_status'] ?? null) === 'completed' || ($habit['log_status'] ?? null) === 'partial';
+                        $num = (int) ($habit['display_number'] ?? 0);
+                        $group = (int) ($habit['color_group'] ?? habit_color_group($num));
+                        ?>
+                        <li class="habit-row<?= $done ? ' is-done' : '' ?>" data-color-group="<?= $group ?>" data-habit-id="<?= (int) $habit['id'] ?>">
+                            <span class="habit-num"><?= $num ?></span>
+                            <span class="habit-name"><?= e((string) $habit['name']) ?></span>
+                            <form method="post" action="<?= e(url('/habits/log')) ?>" class="habit-toggle-form" data-habit-toggle>
+                                <?= csrf_field() ?>
+                                <input type="hidden" name="habit_id" value="<?= (int) $habit['id'] ?>">
+                                <input type="hidden" name="date" value="<?= e($todayDate) ?>">
+                                <input type="hidden" name="status" value="<?= $done ? 'missed' : 'completed' ?>">
+                                <input type="hidden" name="redirect" value="/today">
+                                <label class="check-toggle">
+                                    <input type="checkbox" <?= $done ? 'checked' : '' ?> <?= $vacationOn ? 'disabled' : '' ?> aria-label="Marcar <?= e((string) $habit['name']) ?>">
+                                    <span></span>
+                                </label>
+                            </form>
+                        </li>
+                        <?php
+                    };
+                    foreach ($workTags as $tag):
+                        $tid = (int) $tag['id'];
+                        $color = WeeklyPlanService::normalizeTagColor($tag['color'] ?? 'lavender');
+                        ?>
+                        <li class="task-tag-divider tag-tint" data-color="<?= e($color) ?>">
+                            <span><?= e((string) $tag['name']) ?></span>
+                        </li>
+                        <?php foreach ($workByTag[$tid] ?? [] as $habit) {
+                            $renderTodayWorkHabit($habit);
+                        } ?>
+                    <?php endforeach; ?>
+                    <?php if ($workPlain !== [] && $workTags !== []): ?>
+                        <li class="task-tag-divider task-tag-divider--plain"><span>Sin etiqueta</span></li>
+                    <?php endif; ?>
+                    <?php foreach ($workPlain as $habit) {
+                        $renderTodayWorkHabit($habit);
+                    } ?>
+                </ul>
+            </div>
         </div>
     </article>
 

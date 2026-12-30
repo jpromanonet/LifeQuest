@@ -9,6 +9,8 @@ final class HabitService
     public const KEY_FRUIT = 'sys_fruit';
     public const KEY_TALK_FRIEND = 'sys_talk_friend';
     private const VALID_TRACKING = ['months', 'units', 'daily', 'daily_qty'];
+    public const SCOPE_PERSONAL = 'personal';
+    public const SCOPE_WORK = 'work';
 
     /**
      * @return list<array<string,mixed>>
@@ -48,7 +50,92 @@ final class HabitService
                  MODIFY COLUMN tracking_mode ENUM('months','units','daily','daily_qty') NOT NULL DEFAULT 'months'"
             );
         }
+        $scopeCol = $pdo->query("SHOW COLUMNS FROM habits LIKE 'scope'")->fetch();
+        if (!$scopeCol) {
+            $pdo->exec(
+                "ALTER TABLE habits
+                 ADD COLUMN scope ENUM('personal','work') NOT NULL DEFAULT 'personal' AFTER is_system"
+            );
+        }
+        $tagCol = $pdo->query("SHOW COLUMNS FROM habits LIKE 'tag_id'")->fetch();
+        if (!$tagCol) {
+            $pdo->exec('ALTER TABLE habits ADD COLUMN tag_id BIGINT UNSIGNED NULL AFTER scope');
+            $pdo->exec('ALTER TABLE habits ADD KEY idx_habits_tag (tag_id)');
+        }
+        $pdo->exec(
+            'CREATE TABLE IF NOT EXISTS work_habit_tags (
+                id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+                user_id BIGINT UNSIGNED NOT NULL,
+                name VARCHAR(80) NOT NULL,
+                color VARCHAR(32) NOT NULL DEFAULT \'lavender\',
+                sort_order INT NOT NULL DEFAULT 0,
+                created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                updated_at DATETIME NULL,
+                deleted_at DATETIME NULL,
+                KEY idx_work_habit_tags_user (user_id, deleted_at, sort_order)
+            ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4'
+        );
+        $pdo->exec(
+            'CREATE TABLE IF NOT EXISTS vacation_days (
+                user_id BIGINT UNSIGNED NOT NULL,
+                vacation_date DATE NOT NULL,
+                created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                PRIMARY KEY (user_id, vacation_date)
+            ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4'
+        );
         $done = true;
+    }
+
+    public static function normalizeScope(mixed $scope): string
+    {
+        return $scope === self::SCOPE_WORK ? self::SCOPE_WORK : self::SCOPE_PERSONAL;
+    }
+
+    public function isVacationDay(int $userId, string $date): bool
+    {
+        $this->ensureSchema();
+        if (!preg_match('/^\d{4}-\d{2}-\d{2}$/', $date)) {
+            return false;
+        }
+        $stmt = Database::pdo()->prepare(
+            'SELECT 1 FROM vacation_days WHERE user_id = :uid AND vacation_date = :d LIMIT 1'
+        );
+        $stmt->execute(['uid' => $userId, 'd' => $date]);
+        return (bool) $stmt->fetchColumn();
+    }
+
+    public function setVacationDay(int $userId, string $date, bool $on): void
+    {
+        $this->ensureSchema();
+        if (!preg_match('/^\d{4}-\d{2}-\d{2}$/', $date)) {
+            throw new InvalidArgumentException('Fecha inválida.');
+        }
+        $pdo = Database::pdo();
+        if ($on) {
+            $pdo->prepare(
+                'INSERT IGNORE INTO vacation_days (user_id, vacation_date) VALUES (:uid, :d)'
+            )->execute(['uid' => $userId, 'd' => $date]);
+            return;
+        }
+        $pdo->prepare(
+            'DELETE FROM vacation_days WHERE user_id = :uid AND vacation_date = :d'
+        )->execute(['uid' => $userId, 'd' => $date]);
+    }
+
+    /** @return array<string, true> */
+    public function vacationDateSet(int $userId, string $from, string $to): array
+    {
+        $this->ensureSchema();
+        $stmt = Database::pdo()->prepare(
+            'SELECT vacation_date FROM vacation_days
+             WHERE user_id = :uid AND vacation_date BETWEEN :a AND :b'
+        );
+        $stmt->execute(['uid' => $userId, 'a' => $from, 'b' => $to]);
+        $set = [];
+        foreach ($stmt->fetchAll(PDO::FETCH_COLUMN) as $day) {
+            $set[(string) $day] = true;
+        }
+        return $set;
     }
 
     public function ensureSystemHabits(int $userId): void
@@ -61,7 +148,7 @@ final class HabitService
         );
         $maxStmt = $pdo->prepare(
             'SELECT COALESCE(MAX(display_number), 0) FROM habits
-             WHERE user_id = :uid AND active = 1 AND deleted_at IS NULL AND archived_at IS NULL'
+             WHERE user_id = :uid AND scope = \'personal\' AND active = 1 AND deleted_at IS NULL AND archived_at IS NULL'
         );
         $maxStmt->execute(['uid' => $userId]);
         $next = (int) $maxStmt->fetchColumn();
@@ -128,19 +215,22 @@ final class HabitService
     }
 
     /** @return list<array<string, mixed>> */
-    public function listActive(int $userId): array
+    public function listActive(int $userId, string $scope = self::SCOPE_PERSONAL): array
     {
+        $this->ensureSchema();
+        $scope = self::normalizeScope($scope);
         $stmt = Database::pdo()->prepare(
             'SELECT h.*, la.name AS area_name, la.color AS area_color
              FROM habits h
              LEFT JOIN life_areas la ON la.id = h.area_id AND la.user_id = h.user_id
              WHERE h.user_id = :user_id
+               AND h.scope = :scope
                AND h.active = 1
                AND h.deleted_at IS NULL
                AND h.archived_at IS NULL
              ORDER BY h.display_number ASC, h.id ASC'
         );
-        $stmt->execute(['user_id' => $userId]);
+        $stmt->execute(['user_id' => $userId, 'scope' => $scope]);
         $rows = $stmt->fetchAll();
         return array_map([$this, 'hydrateHabit'], $rows);
     }
@@ -190,34 +280,43 @@ final class HabitService
     /** @param array<string, mixed> $data */
     public function create(int $userId, array $data): int
     {
+        $this->ensureSchema();
         $pdo = Database::pdo();
         $pdo->beginTransaction();
         try {
+            $scope = self::normalizeScope($data['scope'] ?? self::SCOPE_PERSONAL);
             $maxStmt = $pdo->prepare(
                 'SELECT COALESCE(MAX(display_number), 0)
                  FROM habits
                  WHERE user_id = :user_id
+                   AND scope = :scope
                    AND active = 1
                    AND deleted_at IS NULL
                    AND archived_at IS NULL'
             );
-            $maxStmt->execute(['user_id' => $userId]);
+            $maxStmt->execute(['user_id' => $userId, 'scope' => $scope]);
             $nextNumber = (int) $maxStmt->fetchColumn() + 1;
 
             $stmt = $pdo->prepare(
                 'INSERT INTO habits (
                     user_id, habit_key, display_number, name, description, area_id,
                     frequency_type, tracking_mode, target_per_period, current_value, unit, minimum_value, preferred_time,
-                    start_date, end_date, active, linked_goal_id, notes
+                    start_date, end_date, active, linked_goal_id, notes, scope, tag_id
                  ) VALUES (
                     :user_id, :habit_key, :display_number, :name, :description, :area_id,
                     :frequency_type, :tracking_mode, :target_per_period, :current_value, :unit, :minimum_value, :preferred_time,
-                    :start_date, :end_date, 1, :linked_goal_id, :notes
+                    :start_date, :end_date, 1, :linked_goal_id, :notes, :scope, :tag_id
                  )'
             );
             $tracking = (string) ($data['tracking_mode'] ?? 'months');
             if (!in_array($tracking, self::VALID_TRACKING, true)) {
                 $tracking = 'months';
+            }
+            $frequency = (string) ($data['frequency_type'] ?? 'daily');
+            $tagId = null;
+            if ($scope === self::SCOPE_WORK) {
+                $frequency = 'daily';
+                $tagId = $this->normalizeWorkTagId($userId, $data['tag_id'] ?? null);
             }
             $stmt->execute([
                 'user_id' => $userId,
@@ -226,7 +325,7 @@ final class HabitService
                 'name' => (string) ($data['name'] ?? ''),
                 'description' => $data['description'] ?? null,
                 'area_id' => $data['area_id'] ?? null,
-                'frequency_type' => $data['frequency_type'] ?? 'daily',
+                'frequency_type' => $frequency,
                 'tracking_mode' => $tracking,
                 'target_per_period' => (int) ($data['target_per_period'] ?? ($tracking === 'units' ? 1 : 1)),
                 'current_value' => (float) ($data['current_value'] ?? 0),
@@ -237,16 +336,17 @@ final class HabitService
                 'end_date' => $data['end_date'] ?? null,
                 'linked_goal_id' => $data['linked_goal_id'] ?? null,
                 'notes' => $data['notes'] ?? null,
+                'scope' => $scope,
+                'tag_id' => $tagId,
             ]);
             $habitId = (int) $pdo->lastInsertId();
 
-            $frequency = (string) ($data['frequency_type'] ?? 'daily');
             $days = $data['days'] ?? $data['schedule_days'] ?? null;
             if ($frequency === 'weekdays' || $frequency === 'custom_days') {
                 $this->replaceScheduleDays($habitId, is_array($days) ? $days : ($frequency === 'weekdays' ? [1, 2, 3, 4, 5] : []));
             }
 
-            $this->renumberActive($userId);
+            $this->renumberActive($userId, $scope);
             $pdo->commit();
             return $habitId;
         } catch (Throwable $e) {
@@ -285,7 +385,15 @@ final class HabitService
             'linked_goal_id' => array_key_exists('linked_goal_id', $data) ? $data['linked_goal_id'] : $existing['linked_goal_id'],
             'notes' => array_key_exists('notes', $data) ? $data['notes'] : $existing['notes'],
             'habit_key' => array_key_exists('habit_key', $data) ? $data['habit_key'] : $existing['habit_key'],
+            'tag_id' => array_key_exists('tag_id', $data) ? $data['tag_id'] : ($existing['tag_id'] ?? null),
         ];
+        $scope = self::normalizeScope($existing['scope'] ?? self::SCOPE_PERSONAL);
+        if ($scope === self::SCOPE_WORK) {
+            $fields['frequency_type'] = 'daily';
+            $fields['tag_id'] = $this->normalizeWorkTagId($userId, $fields['tag_id']);
+        } else {
+            $fields['tag_id'] = null;
+        }
 
         $stmt = $pdo->prepare(
             'UPDATE habits SET
@@ -303,7 +411,8 @@ final class HabitService
                 start_date = :start_date,
                 end_date = :end_date,
                 linked_goal_id = :linked_goal_id,
-                notes = :notes
+                notes = :notes,
+                tag_id = :tag_id
              WHERE id = :id AND user_id = :user_id AND deleted_at IS NULL'
         );
         $stmt->execute([
@@ -341,7 +450,7 @@ final class HabitService
             if ($stmt->rowCount() === 0) {
                 throw new RuntimeException('Habit not found');
             }
-            $this->renumberActive($userId);
+            $this->renumberActive($userId, self::normalizeScope($existing['scope'] ?? self::SCOPE_PERSONAL));
             $pdo->commit();
         } catch (Throwable $e) {
             if ($pdo->inTransaction()) {
@@ -369,7 +478,7 @@ final class HabitService
             if ($stmt->rowCount() === 0) {
                 throw new RuntimeException('Habit not found');
             }
-            $this->renumberActive($userId);
+            $this->renumberActive($userId, self::normalizeScope($existing['scope'] ?? self::SCOPE_PERSONAL));
             $pdo->commit();
         } catch (Throwable $e) {
             if ($pdo->inTransaction()) {
@@ -379,31 +488,49 @@ final class HabitService
         }
     }
 
-    /** @param list<int> $orderedIds */
-    public function reorder(int $userId, array $orderedIds): void
+    /**
+     * @param list<int|array{id:int,tag_id?:int|null}> $orderedIds
+     */
+    public function reorder(int $userId, array $orderedIds, string $scope = self::SCOPE_PERSONAL): void
     {
+        $this->ensureSchema();
+        $scope = self::normalizeScope($scope);
         $pdo = Database::pdo();
         $pdo->beginTransaction();
         try {
             $n = 0;
             $stmt = $pdo->prepare(
                 'UPDATE habits
-                 SET display_number = :display_number
+                 SET display_number = :display_number, tag_id = :tag_id
                  WHERE id = :id
                    AND user_id = :user_id
+                   AND scope = :scope
                    AND active = 1
                    AND deleted_at IS NULL
                    AND archived_at IS NULL'
             );
-            foreach ($orderedIds as $habitId) {
+            foreach ($orderedIds as $item) {
+                $habitId = is_array($item) ? (int) ($item['id'] ?? 0) : (int) $item;
+                if ($habitId < 1) {
+                    continue;
+                }
                 $n++;
+                $tagId = null;
+                if ($scope === self::SCOPE_WORK && is_array($item) && array_key_exists('tag_id', $item)) {
+                    $tagId = $this->normalizeWorkTagId($userId, $item['tag_id']);
+                } elseif ($scope === self::SCOPE_WORK) {
+                    $current = $this->find($userId, $habitId);
+                    $tagId = $this->normalizeWorkTagId($userId, $current['tag_id'] ?? null);
+                }
                 $stmt->execute([
                     'display_number' => $n,
-                    'id' => (int) $habitId,
+                    'tag_id' => $tagId,
+                    'id' => $habitId,
                     'user_id' => $userId,
+                    'scope' => $scope,
                 ]);
             }
-            $this->renumberActive($userId);
+            $this->renumberActive($userId, $scope);
             $pdo->commit();
         } catch (Throwable $e) {
             if ($pdo->inTransaction()) {
@@ -413,8 +540,10 @@ final class HabitService
         }
     }
 
-    public function renumberActive(int $userId): void
+    public function renumberActive(int $userId, string $scope = self::SCOPE_PERSONAL): void
     {
+        $this->ensureSchema();
+        $scope = self::normalizeScope($scope);
         $pdo = Database::pdo();
         $ownTx = !$pdo->inTransaction();
         if ($ownTx) {
@@ -425,12 +554,13 @@ final class HabitService
                 'SELECT id
                  FROM habits
                  WHERE user_id = :user_id
+                   AND scope = :scope
                    AND active = 1
                    AND deleted_at IS NULL
                    AND archived_at IS NULL
                  ORDER BY display_number IS NULL, display_number ASC, id ASC'
             );
-            $stmt->execute(['user_id' => $userId]);
+            $stmt->execute(['user_id' => $userId, 'scope' => $scope]);
             $ids = $stmt->fetchAll(PDO::FETCH_COLUMN);
 
             $upd = $pdo->prepare('UPDATE habits SET display_number = :n WHERE id = :id AND user_id = :user_id');
@@ -465,6 +595,9 @@ final class HabitService
         $habit = $this->find($userId, $habitId);
         if ($habit === null) {
             throw new RuntimeException('Habit not found');
+        }
+        if ($this->isVacationDay($userId, $date)) {
+            throw new RuntimeException('En modo vacaciones los hábitos están bloqueados.');
         }
 
         $stmt = Database::pdo()->prepare(
@@ -888,9 +1021,33 @@ final class HabitService
         return $result;
     }
 
+    /** @return list<array<string, mixed>> */
+    public function todayWorkHabits(int $userId, ?string $date = null): array
+    {
+        $dt = $date !== null
+            ? new DateTimeImmutable($date)
+            : now_local();
+        $dateStr = $dt->format('Y-m-d');
+        $habits = $this->listActive($userId, self::SCOPE_WORK);
+        $logs = $this->logsForDate($userId, $dateStr);
+        $result = [];
+        foreach ($habits as $habit) {
+            $log = $logs[(int) $habit['id']] ?? null;
+            $habit['log'] = $log;
+            $habit['log_status'] = $log['status'] ?? null;
+            $habit['log_quantity'] = isset($log['quantity']) ? (float) $log['quantity'] : 0.0;
+            $result[] = $habit;
+        }
+        return $result;
+    }
+
     /** @return array{current_streak:int, best_streak:int} */
     public function streak(int $habitId): array
     {
+        $owner = Database::pdo()->prepare('SELECT user_id FROM habits WHERE id = :id LIMIT 1');
+        $owner->execute(['id' => $habitId]);
+        $userId = (int) $owner->fetchColumn();
+
         $stmt = Database::pdo()->prepare(
             'SELECT log_date, status
              FROM habit_logs
@@ -900,19 +1057,27 @@ final class HabitService
         $stmt->execute(['habit_id' => $habitId]);
         $rows = $stmt->fetchAll();
 
+        $completedDates = [];
+        foreach ($rows as $row) {
+            if ($row['status'] === 'completed' || $row['status'] === 'partial') {
+                $completedDates[(string) $row['log_date']] = true;
+            }
+        }
+
+        if ($userId > 0) {
+            $from = $rows !== [] ? (string) $rows[0]['log_date'] : now_local()->modify('-400 days')->format('Y-m-d');
+            $to = now_local()->format('Y-m-d');
+            foreach ($this->vacationDateSet($userId, $from, $to) as $vacDay => $_) {
+                $completedDates[$vacDay] = true;
+            }
+        }
+
+        $dates = array_keys($completedDates);
+        sort($dates);
         $best = 0;
         $run = 0;
         $prevDate = null;
-        $completedDates = [];
-
-        foreach ($rows as $row) {
-            if ($row['status'] !== 'completed' && $row['status'] !== 'partial') {
-                $run = 0;
-                $prevDate = null;
-                continue;
-            }
-            $date = $row['log_date'];
-            $completedDates[$date] = true;
+        foreach ($dates as $date) {
             if ($prevDate !== null) {
                 $expected = (new DateTimeImmutable($prevDate))->modify('+1 day')->format('Y-m-d');
                 if ($date !== $expected) {
@@ -926,7 +1091,6 @@ final class HabitService
 
         $current = 0;
         $cursor = now_local();
-        // If today is not yet logged, allow streak to start from yesterday.
         $today = $cursor->format('Y-m-d');
         if (!isset($completedDates[$today])) {
             $cursor = $cursor->modify('-1 day');
@@ -989,7 +1153,128 @@ final class HabitService
         $row['progress_percent'] = isset($row['progress_percent']) ? (float) $row['progress_percent'] : 0.0;
         $row['target_per_period'] = isset($row['target_per_period']) ? (float) $row['target_per_period'] : 1.0;
         $row['is_system'] = (int) ($row['is_system'] ?? 0);
+        $row['scope'] = self::normalizeScope($row['scope'] ?? self::SCOPE_PERSONAL);
+        $row['tag_id'] = isset($row['tag_id']) && $row['tag_id'] !== null && $row['tag_id'] !== ''
+            ? (int) $row['tag_id']
+            : null;
         return $row;
+    }
+
+    public function normalizeWorkTagId(int $userId, mixed $tagId): ?int
+    {
+        $id = (int) $tagId;
+        if ($id < 1) {
+            return null;
+        }
+        $tag = $this->findWorkTag($userId, $id);
+        return $tag === null ? null : $id;
+    }
+
+    /**
+     * @return list<array{id:int,name:string,color:string,sort_order:int}>
+     */
+    public function listWorkTags(int $userId): array
+    {
+        $this->ensureSchema();
+        $stmt = Database::pdo()->prepare(
+            'SELECT id, name, color, sort_order
+             FROM work_habit_tags
+             WHERE user_id = :uid AND deleted_at IS NULL
+             ORDER BY sort_order ASC, id ASC'
+        );
+        $stmt->execute(['uid' => $userId]);
+        $out = [];
+        foreach ($stmt->fetchAll() as $row) {
+            $out[] = [
+                'id' => (int) $row['id'],
+                'name' => (string) $row['name'],
+                'color' => WeeklyPlanService::normalizeTagColor($row['color'] ?? 'lavender'),
+                'sort_order' => (int) $row['sort_order'],
+            ];
+        }
+        return $out;
+    }
+
+    /** @param array{name?:string,color?:string} $data */
+    public function createWorkTag(int $userId, array $data): int
+    {
+        $this->ensureSchema();
+        $name = trim((string) ($data['name'] ?? ''));
+        if ($name === '') {
+            throw new InvalidArgumentException('El nombre de la etiqueta es obligatorio.');
+        }
+        $color = WeeklyPlanService::normalizeTagColor($data['color'] ?? 'lavender');
+        $pdo = Database::pdo();
+        $orderStmt = $pdo->prepare(
+            'SELECT COALESCE(MAX(sort_order), 0) + 1 FROM work_habit_tags
+             WHERE user_id = :uid AND deleted_at IS NULL'
+        );
+        $orderStmt->execute(['uid' => $userId]);
+        $stmt = $pdo->prepare(
+            'INSERT INTO work_habit_tags (user_id, name, color, sort_order)
+             VALUES (:uid, :name, :color, :sort)'
+        );
+        $stmt->execute([
+            'uid' => $userId,
+            'name' => mb_substr($name, 0, 80),
+            'color' => $color,
+            'sort' => (int) $orderStmt->fetchColumn(),
+        ]);
+        return (int) $pdo->lastInsertId();
+    }
+
+    /** @param array{name?:string,color?:string} $data */
+    public function updateWorkTag(int $userId, int $tagId, array $data): void
+    {
+        $tag = $this->findWorkTag($userId, $tagId);
+        if ($tag === null) {
+            throw new RuntimeException('Etiqueta no encontrada.');
+        }
+        $name = array_key_exists('name', $data) ? trim((string) $data['name']) : (string) $tag['name'];
+        if ($name === '') {
+            throw new InvalidArgumentException('El nombre de la etiqueta es obligatorio.');
+        }
+        $color = array_key_exists('color', $data)
+            ? WeeklyPlanService::normalizeTagColor($data['color'])
+            : WeeklyPlanService::normalizeTagColor($tag['color'] ?? 'lavender');
+        Database::pdo()->prepare(
+            'UPDATE work_habit_tags
+             SET name = :name, color = :color, updated_at = UTC_TIMESTAMP()
+             WHERE id = :id AND user_id = :uid AND deleted_at IS NULL'
+        )->execute([
+            'name' => mb_substr($name, 0, 80),
+            'color' => $color,
+            'id' => $tagId,
+            'uid' => $userId,
+        ]);
+    }
+
+    public function deleteWorkTag(int $userId, int $tagId): void
+    {
+        $tag = $this->findWorkTag($userId, $tagId);
+        if ($tag === null) {
+            throw new RuntimeException('Etiqueta no encontrada.');
+        }
+        $pdo = Database::pdo();
+        $pdo->prepare(
+            'UPDATE habits SET tag_id = NULL WHERE user_id = :uid AND tag_id = :tid AND deleted_at IS NULL'
+        )->execute(['uid' => $userId, 'tid' => $tagId]);
+        $pdo->prepare(
+            'UPDATE work_habit_tags SET deleted_at = UTC_TIMESTAMP()
+             WHERE id = :id AND user_id = :uid AND deleted_at IS NULL'
+        )->execute(['id' => $tagId, 'uid' => $userId]);
+    }
+
+    /** @return array<string,mixed>|null */
+    public function findWorkTag(int $userId, int $tagId): ?array
+    {
+        $this->ensureSchema();
+        $stmt = Database::pdo()->prepare(
+            'SELECT * FROM work_habit_tags WHERE id = :id AND user_id = :uid AND deleted_at IS NULL LIMIT 1'
+        );
+        $stmt->execute(['id' => $tagId, 'uid' => $userId]);
+        $row = $stmt->fetch();
+        return $row ?: null;
     }
 
     /** @return list<int> */
