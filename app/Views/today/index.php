@@ -65,8 +65,9 @@ $workTags = $workTags ?? [];
             role="switch"
             aria-checked="<?= $vacationOn ? 'true' : 'false' ?>"
         >
+            <span class="vacation-switch-icon" aria-hidden="true"><?= icon_svg('umbrella') ?></span>
+            <span>Modo vacaciones</span>
             <span class="vacation-switch-track" aria-hidden="true"><span class="vacation-switch-thumb"></span></span>
-            <span>Vacaciones</span>
         </button>
     </form>
 </section>

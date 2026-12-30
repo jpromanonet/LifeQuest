@@ -3470,8 +3470,23 @@ html[data-theme="dark"] .theme-toggle .theme-icon-moon { display: block; }
   transition: transform var(--transition);
 }
 
+.vacation-switch-icon {
+  display: inline-flex;
+  color: var(--color-text-muted);
+}
+
+.vacation-switch.is-on {
+  background: var(--color-success);
+  border-color: var(--color-success);
+  color: #fff;
+}
+
+.vacation-switch.is-on .vacation-switch-icon {
+  color: #fff;
+}
+
 .vacation-switch.is-on .vacation-switch-track {
-  background: var(--color-text-muted);
+  background: rgba(255, 255, 255, 0.35);
 }
 
 .vacation-switch.is-on .vacation-switch-thumb {
